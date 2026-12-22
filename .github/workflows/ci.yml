@@ -17,10 +17,10 @@ permissions:
   contents: read # to check out the repository
 
 concurrency:
-  # A newer push to a pull request supersedes the run of the one before.
-  # Runs of a branch are never cancelled.
+  # A newer push to a branch or pull request cancels the run of the one
+  # before. A release runs the pipeline in its own group, never cancelled.
   group: ci-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: true
 
 jobs:
   pipeline:
