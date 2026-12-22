@@ -3,6 +3,11 @@
 # on the tagged commit, publishes the crate, makes a GitHub release and
 # starts the rebuild of the site, nethertun.dev.
 #
+# Every check has to pass, with one exception: GitHub gives up on a job it
+# finds no arm64 Mac for, and a release goes on without the jobs of
+# `verdict` that never started for that reason. It names them in the run's
+# summary, for the maintainer who approves the release.
+#
 # Publishing runs in the `release` environment, which only `v*` tags may
 # deploy to and which waits for a maintainer's approval. crates.io's
 # trusted publishing works only for a crate it has, so the first release
@@ -54,9 +59,53 @@ jobs:
       contents: read # to check out the repository
     uses: $/.github/workflows/pipeline.yml
 
+  # A job that never started ends as cancelled, with no runner and no step,
+  # which fails the pipeline as a failed test does: this tells them apart.
+  verdict:
+    name: Verdict
+    needs: [gate, pipeline]
+    if: ${{ !cancelled() && needs.gate.result == 'success' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      actions: read # to read how each job of this run ended
+    steps:
+      - name: Every check passed, or found no Mac
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PIPELINE: ${{ needs.pipeline.result }}
+        run: |
+          if [ "$PIPELINE" = success ]; then exit 0; fi
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest&per_page=100" > "$RUNNER_TEMP/jobs.json"
+          verdict=$(jq -r '
+            def no_mac: .conclusion == "cancelled"
+              and (.runner_name // "") == "" and (.steps // [] | length) == 0
+              and (.name | IN("Pipeline / macOS arm64", "Pipeline / iOS"));
+            [.jobs[] | select(.name | startswith("Pipeline / "))]
+            | if any(.[]; .conclusion == "success") | not then "failed: no check passed"
+              else (map(select(.conclusion != "success" and (no_mac | not)) | .name)) as $failed
+                | (map(select(no_mac) | .name)) as $missing
+                | if $failed != [] then "failed: " + ($failed | join(", "))
+                  elif $missing == [] then "failed: the pipeline did not pass"
+                  else "not run: " + ($missing | join(", ")) end
+              end' "$RUNNER_TEMP/jobs.json")
+          case "$verdict" in
+            "not run: "*)
+              echo "::warning::GitHub found no machine for some checks: $verdict"
+              echo "GitHub found no machine for some checks, **$verdict**. Run them elsewhere before approving the release." >> "$GITHUB_STEP_SUMMARY"
+              ;;
+            *)
+              echo "::error::$verdict"
+              exit 1
+              ;;
+          esac
+
+  # From here on, `if` names the job before: without it, GitHub skips a job
+  # after any failure among all the jobs before it, the pipeline included.
   publish:
     name: Publish
-    needs: [gate, pipeline]
+    needs: [gate, verdict]
+    if: ${{ !cancelled() && needs.gate.result == 'success' && needs.verdict.result == 'success' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     environment: release
@@ -81,6 +130,7 @@ jobs:
   github-release:
     name: GitHub release
     needs: publish
+    if: ${{ !cancelled() && needs.publish.result == 'success' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
@@ -97,6 +147,7 @@ jobs:
   site:
     name: Site
     needs: github-release
+    if: ${{ !cancelled() && needs.github-release.result == 'success' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     # Only release tags may use the environment. It holds the private key
