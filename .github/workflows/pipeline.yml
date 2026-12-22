@@ -183,8 +183,13 @@ jobs:
       # device the runner's user may not open at first.
       - name: Open KVM to the runner's user
         run: sudo chmod 666 /dev/kvm
+      # avdmanager and the emulator look for devices in different folders
+      # unless one is named.
       - name: Install the emulator and its system
         run: |
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install emulator platform-tools "$IMAGE" > /dev/null
           echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd --name nethertun --package "$IMAGE"
           rustup target add x86_64-linux-android aarch64-linux-android
@@ -205,7 +210,7 @@ jobs:
           trap '"$adb" emu kill > /dev/null 2>&1 || true; kill "$emulator" 2> /dev/null || true' EXIT
           for _ in $(seq 300); do
             up=$(timeout 10 "$adb" shell getprop sys.boot_completed 2> /dev/null | tr -d '\r') || up=
-            if [ "$up" = 1 ]; then break; fi
+            if [ "$up" = 1 ] || ! kill -0 "$emulator" 2> /dev/null; then break; fi
             sleep 1
           done
           if [ "$up" != 1 ]; then
