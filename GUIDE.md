@@ -3,21 +3,24 @@
 This guide walks through what programs do with Nethertun, the most
 common uses first. Each section shows the code, which is the same on
 every system, and says what the crate does with it. The programs in
-`examples/` carry each use further; the section names the one to run.
+`examples/` carry each use further; the section names the one to run. The
+[reference](https://github.com/veiledproject/nethertun/blob/main/REFERENCE.md)
+gives every condition and limitation of each system.
 
-Everything that makes an interface or changes the system's routes needs
-the system's administrator rights: the capability `CAP_NET_ADMIN` on
-Linux, which root holds; root on macOS; an administrator on Windows. On
-Linux, a change of routes, rules or resolvers, the removal of an IPv4
-address, and a call with a tag also need `/run/nethertun` to be a
-folder of the process's own account that no other account may open; a
-service of another account than root gets it from systemd with
-`RuntimeDirectory=nethertun` and `RuntimeDirectoryMode=0700`. `/run`
-must exist, `/proc` must be mounted, and resolvers set through
-`/etc/resolv.conf` need `/var/lib`. On
-Android and iOS the app is a VPN, and the system makes the tunnel (see
-[Phones](#phones)). On Linux before 5.7, `Tun::protect` and
-`system::bind` also need the capability `CAP_NET_RAW`.
+Making an interface or changing the system's routes needs rights:
+
+| System | What the program needs |
+|--------|------------------------|
+| Linux | `CAP_NET_ADMIN`, which root holds |
+| macOS | root |
+| Windows | An administrator |
+| Android, iOS | To be a VPN app: the system makes the tunnel (see [Phones](#phones)) |
+
+On Linux, a service that does not run as root also needs the folder
+`/run/nethertun` for itself. systemd makes it with
+`RuntimeDirectory=nethertun` and `RuntimeDirectoryMode=0700`. The
+reference lists [every right on
+Linux](https://github.com/veiledproject/nethertun/blob/main/REFERENCE.md#rights-on-linux).
 
 **Using a coding agent?** Point it to the
 [Nethertun skill](https://github.com/veiledproject/nethertun/blob/main/skills/nethertun/SKILL.md):
@@ -377,7 +380,7 @@ change them.
 What a system lacks but offers a way to build, the crate builds: a
 route's MTU, scoped routes, routes in reserve, the order of routes to
 one destination, TAP interfaces. The README's table of features by
-system has one row for each capability, with each system's answer and
+platform has one row for each capability, with each system's answer and
 the reasons. Run `cargo run --example capabilities` for this system's.
 
 ## A clean start after a crash
@@ -504,35 +507,44 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
+### Routes through other interfaces
+
 - `route::defaults` lists the default routes in the order the system
   takes them.
-- `route::Watch` wakes when the system's routes, addresses or
-  interfaces change, so the program can read them again.
-- A route through another interface outlives the program: it takes the
-  route back on every way out, as `examples/uplink_route.rs` does with a
-  guard, and the tag removes what a killed run left.
+- `route::Watch` wakes when the system's routes, addresses or interfaces
+  change, so the program can read them again.
+- A route through another interface outlives the program. Take it back on
+  every way out, as `examples/uplink_route.rs` does with a guard. The tag
+  removes what a killed run left.
 - `route::replace` puts one route in place of another with no moment
   without a route, but on macOS where a direct route and one through a
-  gateway trade places; once the system has taken the new route, the change
-  stays even where a later step fails, as its documentation says.
-  `resolver::set` gives an interface resolvers, the uplink's included.
-  On macOS, change a packet tunnel's resolvers in its description.
-  The crate refuses another set for the same names, since it cannot
-  change the provider's settings when another interface comes or goes.
-- `system::add_address` gives any interface an address, and
-  `system::remove_address` takes back only one the program added with
-  the same tag. An address the interface held already stays. On macOS
-  and Windows, if a tagged address went outside the crate, call
-  `system::remove_address` with its original tag before adding it under
-  another tag, without a tag or through a description. The record
+  gateway trade places. Once the system has taken the new route, the
+  change stays even where a later step fails, as its documentation says.
+
+### DNS servers of other interfaces
+
+`resolver::set` gives an interface resolvers, the uplink's included. On
+macOS, change a packet tunnel's resolvers in its description. The crate
+refuses another set for the same names there, since it cannot change the
+provider's settings when another interface comes or goes.
+
+### Addresses of other interfaces
+
+`system::add_address` gives any interface an address, and
+`system::remove_address` takes back only one the program added with the
+same tag. An address the interface held already stays.
+
+- **After a change outside the crate**, on macOS and Windows, call
+  `system::remove_address` with the address's original tag before adding
+  it under another tag, without a tag or through a description. The record
   survives the process. The first call with the original tag cleans up
-  everything the earlier run left under it. A running owner must make
-  the removal itself.
-  A change that would take another process's tagged address back,
-  including a Windows TAP restart for a new MAC, fails with `Refused`.
-  Coordinate changes to the same address. An untagged addition leaves
-  no record for another process to check, and a change made outside
-  the crate can race a check.
+  everything the earlier run left under it. A running owner must make the
+  removal itself.
+- **Between processes**, a change that would take another's tagged address
+  back fails with `Refused`, a Windows TAP restart for a new MAC included.
+  Coordinate changes to the same address: an untagged addition leaves no
+  record for another process to check, and a change made outside the crate
+  can race a check.
 
 Run `cargo run --example uplink_route` and
 `cargo run --example follow_uplink`.
@@ -624,56 +636,65 @@ fn main() {
 }
 ```
 
-- On iOS, and in a Network Extension on macOS, `SystemTunnel::apple`
-  takes the app's `NEPacketTunnelProvider`.
-- An Xcode project that links your Rust code into an iOS app as a static
-  library also needs the linker flag `-lresolv`.
-- The crate builds the system's own tunnel settings from the
-  description, and `Tun::create` returns once the system routes the
-  app's traffic into the tunnel.
-- `Tun::protect` is `VpnService.protect` on Android. On iOS a packet
-  tunnel provider's own connections leave outside the tunnel already.
-- On Android the app needs the permission `ACCESS_NETWORK_STATE`, and
-  the setup fails, changing nothing, where the `VpnService` gives no
-  context.
-- Without the setup, `Tun::create` on a phone fails with
-  `PermissionDenied`, since an app may not make an interface itself. On
-  Android so does reading the system's routes, interfaces and addresses.
-- On Android the user allows the VPN first: start the intent that
+The crate builds the system's own tunnel settings from the description,
+and `Tun::create` returns once the system routes the app's traffic into
+the tunnel. Without the setup it fails with `PermissionDenied`, since an
+app may not make an interface itself. On Android so does reading the
+system's routes, interfaces and addresses.
+
+### On both
+
+- **An address is required.** Android makes no tunnel without one, and a
+  packet tunnel takes routes of an IP version only beside an address of
+  that version. Otherwise `Tun::create` fails with `InvalidInput`.
+- **One route to a destination.** A route in reserve beside another route
+  to its destination fails with `Unsupported`.
+- **Scoped routes** let the sockets bound to the tunnel with
+  `system::bind` enter it while everything else keeps its way. The tunnel
+  needs an address of the route's IP version. A bound socket enters the
+  tunnel for any destination, with or without such a route.
+
+### On Android
+
+- **Permission.** The app needs `ACCESS_NETWORK_STATE`. The setup fails,
+  changing nothing, where the `VpnService` gives no context.
+- **Consent.** The user allows the VPN first: start the intent that
   `VpnService.prepare` returns, and create the interface once it returns
   none. `Tun::create` fails with `PermissionDenied` until then, and once
   the user takes the permission back.
-- On Android a change with `Tun::apply` that the tunnel's settings hold,
-  such as its addresses, routes or MTU, makes another interface beneath
-  the same device. Read `Tun::name` and `Tun::index` again after it, and
-  replace each socket bound with `system::bind`: the old one stays with
-  the interface that went.
-- On Android `Tun::create` and `apply` wait up to five seconds for the
+- **Changes.** An `apply` that changes the tunnel's settings, such as its
+  addresses, routes or MTU, makes another interface beneath the same
+  device. Read `Tun::name` and `Tun::index` again after it, and replace
+  each socket bound with `system::bind`: the old one stays with the
+  interface that went.
+- **Waiting.** `Tun::create` and `apply` wait up to five seconds for the
   system to route into the tunnel, and fail with `TimedOut` where it does
   not.
-- A tunnel needs an address: Android establishes none without one, and
-  a packet tunnel takes routes of an IP version only beside an address
-  of that version. Without it, `Tun::create` fails with `InvalidInput`.
-- On Android an IP version the description gives no address or route
-  goes around the tunnel, as without a VPN.
-- On Android and iOS, a scoped route lets the sockets bound to the
-  tunnel with `system::bind`, the app's own among them, enter it while
-  everything else keeps its way. The tunnel needs an address of the
-  route's IP version. A socket bound to the tunnel enters it for any
-  destination, with or without such a route. On Android that holds for
-  IPv4 alone, from Linux 5.7, and a scoped route of IPv6 fails with
-  `Unsupported`. In a Network Extension on macOS every scoped route does.
-- A tunnel holds one route to a destination, so a route in reserve
-  beside another route to its destination fails with `Unsupported`.
-- A packet tunnel provider holds one interface at a time. `Tun::create`
-  and `apply` return once the provider has taken the settings, waiting
-  up to five seconds, and an interface that drops takes its settings
-  from the provider. Make those calls on a thread or dispatch queue of
-  the program's own, never on one where the system may deliver the
+- **IP versions.** One the description gives no address or route goes
+  around the tunnel, as without a VPN.
+- **Bound sockets** work for IPv4 alone, from Linux 5.7. A scoped route of
+  IPv6 fails with `Unsupported`.
+- **The uplink.** `Tun::protect` is `VpnService.protect`.
+
+### On iOS, and in a Network Extension on macOS
+
+- **Setup.** `SystemTunnel::apple` takes the app's
+  `NEPacketTunnelProvider`.
+- **Linking.** An Xcode project that links your Rust code into an iOS app
+  as a static library also needs the linker flag `-lresolv`.
+- **Threads.** `Tun::create` and `apply` wait up to five seconds for the
+  provider to take the settings. Call them on a thread or dispatch queue
+  of the program's own, never on one where the system may deliver the
   provider's callbacks.
-- A packet tunnel gives its resolvers every name once it carries a
-  default route, so resolvers for some domains alone beside one fail
-  with `Unsupported` there.
+- **One interface.** A provider holds one at a time. When it drops, it
+  takes its settings from the provider.
+- **DNS.** A packet tunnel gets every name once it carries a default
+  route, so resolvers for some domains alone beside one fail with
+  `Unsupported`.
+- **The uplink.** The provider's own connections leave outside the tunnel
+  already.
+- **Scoped routes** fail with `Unsupported` in a Network Extension on
+  macOS.
 
 ## Splitting a program by its rights
 
@@ -710,51 +731,66 @@ fn main() {
 }
 ```
 
-- Nethertun picks where each system listens for the name: a folder of
-  its own that only root may write on Linux and macOS, an abstract
-  socket on Android, and a named pipe on Windows. On iOS both the packet
-  tunnel provider and the app name the folder of their app group with
-  `Setup::with_handover_folder`, and the account is `mobile`, the user of
-  every app: only the group's folder keeps other apps out. Listen in the
-  provider and receive in the app, and give a folder whose path is at
-  most 86 bytes. Without a folder both calls fail with
-  `PermissionDenied`.
-- Only the named account may take the device, given by its name, or on
-  Linux, macOS and Android by its user id; Windows looks every account
-  up by its name. The engine takes the device only from a helper it can
-  trust: root on Linux and macOS, on Android a process of its own app's
-  user or of the system's account, and on Windows a helper whose pipe
-  belongs to the administrators.
-- A helper without root on Linux or macOS listens with
-  `Handover::listen_at` at a path in a folder of its own that no one else
-  may write, such as one it made with mode 0700, and names its own
-  account, the only one it can give the socket to; the engine receives
-  with `Handover::receive_at`. Any other case fails with `InvalidInput`.
-  A folder of root's serves only a helper that runs as root. Neither
-  side takes a folder its group or others may write, so `/tmp` serves no
-  helper, and nor does a folder made with a mask that leaves it open to
-  its group.
-- One helper at a time listens at a name or path, and a second fails
-  with `NameInUse`. On Linux and macOS a lock file named after the
-  socket, with a dot before it and `.lock` after, stays beside it.
-- `send` returns once the engine closes its device, on every system, so
-  the helper keeps the interface while the engine uses it. Call it on a
-  thread of its own where the helper has more to do, and
-  `Handover::stop` from another thread ends it sooner. A stop is final:
-  a later `send` on the same listener fails at once. One `send` of a
-  handover runs at a time, and a second fails with `Refused`.
-- On Linux the engine gets the device's descriptor itself, and whether
-  it blocks is one setting for both processes, so only one of them
-  reads it. Where the crate does work in the device, as for an emulated
-  TAP interface, route MTUs, or advertisements the interface ignores or
-  takes routes alone from, and on the other systems, the helper relays the packets, and the relay is then
-  the device's only reader. The helper reads it no more meanwhile.
-  A device without room for a relayed packet may drop it.
-- On Linux the interface goes when the helper's drops, even where the
-  engine still holds the descriptor or made the interface persistent.
-  After a helper that was killed, the engine keeps the interface while
-  it holds the descriptor.
-- The documentation of `Handover` gives each system's rules.
+### How long it runs
+
+- `send` returns once the engine closes its device, so the helper keeps
+  the interface while the engine uses it. Call it on a thread of its own
+  where the helper has more to do.
+- `Handover::stop` from another thread ends it sooner. A stop is final: a
+  later `send` on the same listener fails at once.
+- One `send` of a handover runs at a time, and a second fails with
+  `Refused`.
+- One helper at a time listens at a name or path, and a second fails with
+  `NameInUse`. On Linux and macOS a lock file named after the socket, with
+  a dot before it and `.lock` after, stays beside it.
+
+### Who may take the device
+
+Only the account the helper names, by its name or, on Linux, macOS and
+Android, by its user id. The engine in turn trusts only some helpers:
+
+| System | Where the two meet | The helper the engine trusts |
+|--------|--------------------|------------------------------|
+| Linux, macOS | A folder only root may write | root |
+| Android | An abstract socket | A process of its own app's user, or of the system's account |
+| Windows | A named pipe | One whose pipe belongs to the administrators |
+| iOS | The folder of the app group | Any that reaches the folder |
+
+### A helper without root, on Linux or macOS
+
+- It listens with `Handover::listen_at`, and the engine receives with
+  `Handover::receive_at`.
+- The path is in a folder of its own that no one else may write, such as
+  one it made with mode 0700. Neither side takes a folder its group or
+  others may write, so `/tmp` serves no helper.
+- It names its own account, the only one it can give the socket to. Any
+  other case fails with `InvalidInput`.
+- A folder of root's serves only a helper that runs as root.
+
+### On iOS
+
+- The packet tunnel provider listens, and the app receives.
+- Both name the folder of their app group with
+  `Setup::with_handover_folder`, whose path is at most 86 bytes. Without
+  it both calls fail with `PermissionDenied`.
+- The account is `mobile`, the user of every app: only the group's folder
+  keeps other apps out.
+
+### Who reads the device
+
+- **On Linux** the engine gets the device's descriptor itself. Whether it
+  blocks is one setting for both processes, so only one of them reads it.
+- **Elsewhere**, and on Linux where the crate does work in the device, the
+  helper relays the packets. That is the case for an emulated TAP
+  interface, route MTUs, or advertisements the interface ignores or takes
+  routes alone from. The relay is then the device's only reader. A device
+  without room for a relayed packet may drop it.
+- **When the helper ends** on Linux, the interface goes when the helper's
+  drops, even where the engine still holds the descriptor or made the
+  interface persistent. After a helper that was killed, the engine keeps
+  the interface while it holds the descriptor.
+
+The documentation of `Handover` gives each system's rules.
 
 Run `cargo run --example handover -- helper <account>` as root, then
 `cargo run --example handover -- engine` as that account. Send a packet
@@ -820,28 +856,37 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ## Windows
 
-- A TUN interface on Windows is a Wintun adapter, which needs
-  `wintun.dll`. A program either ships the file beside itself, or leaves
-  one in the system's folder, or
-  carries it in its own binary and gives it to the setup with
-  `Setup::with_wintun`, which writes it where only administrators may
-  write and checks its hash before loading it. Supply the DLL at
-  startup. Once loaded, it stays in use for the life of the process.
-  Repeating setup with the same embedded bytes succeeds. Switching
-  copies fails with `Refused`.
-- A native TAP interface needs the package of the `tap-windows6` driver
-  in the system's driver store, which `install_tap_driver` puts there.
-  Without it, or under emulation, `TapMode::Native` fails with
-  `Unsupported` and `TapMode::Auto` uses Wintun. An x64 program on
-  Windows on Arm needs the x64 DLL and the ARM64 Wintun driver.
-  It cannot install the TAP package, even as an administrator.
-  Under x64 emulation, restrict which handles a child inherits or
-  start children that need Wintun before the parent opens its first
-  adapter. The crate waits briefly for cleanup after creating and
-  closing adapters. It cannot prevent a child from inheriting a pipe
-  that Wintun opens on another thread.
-  Every other system has nothing to install, and the call does nothing
-  there, so a program's installer makes it the same way on every system.
+### TUN needs `wintun.dll`
+
+A program supplies it in one of two ways:
+
+- as a file beside itself, or in the system's folder;
+- in its own binary, given to the setup with `Setup::with_wintun`, which
+  writes it where only administrators may write and checks its hash before
+  loading it.
+
+Supply the DLL at startup. Once loaded, it stays in use for the life of
+the process. Repeating the setup with the same bytes succeeds, and
+switching copies fails with `Refused`.
+
+### Native TAP needs a driver
+
+The package of the `tap-windows6` driver must be in the system's driver
+store, where `install_tap_driver` puts it. Without it, or under
+emulation, `TapMode::Native` fails with `Unsupported` and
+`TapMode::Auto` uses Wintun. Every other system has nothing to install,
+and the call does nothing there, so a program's installer makes it the
+same way on every system.
+
+### An x64 program on Windows on Arm
+
+- It needs the x64 DLL and the ARM64 Wintun driver.
+- It cannot install the TAP package, even as an administrator.
+- Restrict which handles a child inherits, or start children that need
+  Wintun before the parent opens its first adapter. The crate waits
+  briefly for cleanup after creating and closing adapters, but cannot
+  prevent a child from inheriting a pipe that Wintun opens on another
+  thread.
 
 ## Reading the system
 

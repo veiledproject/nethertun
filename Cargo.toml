@@ -10,7 +10,7 @@ homepage = "https://nethertun.dev"
 documentation = "https://docs.rs/nethertun"
 keywords = ["tun", "tap", "tunnel", "vpn", "network"]
 categories = ["network-programming", "os"]
-include = ["src/**", "examples/**", "Cargo.toml", "README.md", "GUIDE.md", "skills/**", "CHANGELOG.md", "CONTRIBUTING.md", "MAINTAINERS.md", "SECURITY.md", "LICENSE-MIT", "LICENSE-APACHE"]
+include = ["src/**", "examples/**", "Cargo.toml", "README.md", "GUIDE.md", "REFERENCE.md", "skills/**", "CHANGELOG.md", "CONTRIBUTING.md", "MAINTAINERS.md", "SECURITY.md", "LICENSE-MIT", "LICENSE-APACHE"]
 
 [dependencies]
 

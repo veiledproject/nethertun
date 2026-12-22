@@ -236,7 +236,7 @@ The same documents online describe the latest development version:
 | How do Ethernet frames work? | [TAP interfaces](https://github.com/veiledproject/nethertun/blob/main/GUIDE.md#tap-interfaces) |
 | How does a phone's app hand over its tunnel? | [Phones](https://github.com/veiledproject/nethertun/blob/main/GUIDE.md#phones) |
 | How does a helper hand on the device? | [Splitting a program by its rights](https://github.com/veiledproject/nethertun/blob/main/GUIDE.md#splitting-a-program-by-its-rights) |
-| What can each system do? | [Features by system](https://github.com/veiledproject/nethertun/blob/main/README.md#features-by-system) |
-| What does it not do? | [Limitations](https://github.com/veiledproject/nethertun/blob/main/README.md#limitations) |
+| What can each system do? | [Features by platform](https://github.com/veiledproject/nethertun/blob/main/README.md#features-by-platform) |
+| What does it not do? | [Limitations](https://github.com/veiledproject/nethertun/blob/main/REFERENCE.md#limitations) |
 
 The interface of each item is on [docs.rs](https://docs.rs/nethertun).

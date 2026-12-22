@@ -1,4 +1,4 @@
-//! `cargo xtask table`: writes the README's table of features by system,
+//! `cargo xtask table`: writes the README's table of features by platform,
 //! from the rows and notes below, each note numbered by its first use. The
 //! suite's `the_readme_table_tells_what_is_supported` then holds every row
 //! to `nethertun::supported`, and `cargo xtask ci` fails where the README's
@@ -492,7 +492,11 @@ fn table() -> Result<String, Box<dyn Error>> {
         }
         out.push_str(" |\n");
     }
-    out.push('\n');
+    // Folded, so that the page stays readable.
+    out.push_str(&format!(
+        "\n<details>\n<summary>Notes 1 to {}</summary>\n\n",
+        order.len()
+    ));
     for (i, key) in order.iter().enumerate() {
         let text = NOTES
             .iter()
@@ -501,6 +505,7 @@ fn table() -> Result<String, Box<dyn Error>> {
             .unwrap_or_default();
         out.push_str(&wrapped(&format!("{}. ", i + 1), text));
     }
+    out.push_str("\n</details>\n");
     Ok(out)
 }
 

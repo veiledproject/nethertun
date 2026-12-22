@@ -24,7 +24,7 @@
 //! - `ios` runs the suite on an iPhone or iPad inside the VPN app of
 //!   `tests/ios`; `ios --build` builds that app unsigned, and
 //!   `ios --network` runs the checks of a change of network and of sleep;
-//! - `table` writes the README's table of features by system, from the
+//! - `table` writes the README's table of features by platform, from the
 //!   rows and notes in `table.rs`;
 //! - `rehearse` packages the crate as crates.io would take it, then runs
 //!   the package's unit tests and builds its documentation outside the repository and builds a program
@@ -107,7 +107,7 @@ fn main() -> ExitCode {
                  mingw   Build and link the tests for Windows in a container\n  \
                  android Test on an Android device or emulator, in a VPN app too\n  \
                  ios     Test on an iPhone, in a VPN app; --build builds the app alone\n  \
-                 table   Write the README's table of features by system\n  \
+                 table   Write the README's table of features by platform\n  \
                  rehearse  Package the crate, then test and build against the package\n  \
                  gate <tag>  Refuse a release that is not ready\n  \
                  notes   Print the changelog's entry for the version"

@@ -30,7 +30,7 @@ public API alone:
 - resolvers and their order, binding and protecting sockets, forwarding,
   the watch, rules and handover;
 - cleanup after a killed run, the errors, and the README's table of
-  features by system.
+  features by platform.
 
 Each behaves the same on every system, or fails with `Unsupported`
 exactly where `nethertun::supported` says it does; the helper `told`
@@ -43,7 +43,7 @@ commands below. The files `tests/linux.rs`, `tests/macos.rs` and
 `tests/windows.rs` keep only what cannot be said the same way
 everywhere.
 
-The README's table of features by system has one row for each capability
+The README's table of features by platform has one row for each capability
 and no other. What works on every system comes first, starting with the
 core that every user expects, in plain words. What some system lacks goes
 in the last part, so that no reader takes a special case for a missing
@@ -100,7 +100,7 @@ of them on GitHub's runners, and the iOS simulator's part too, by
 | `cargo xtask linux` | Runs clippy and every test on Linux in a container that may make interfaces and has no network, the suite and the tests in `tests/linux.rs` included, and every example; then the suite's resolver scenarios, the resolver, network namespace and service tests of `tests/linux.rs` and the test of the README's table again in a container whose first process is systemd, with systemd-resolved. Run it after any change to the Linux code or an example. The build stays in the Docker volume `nethertun-linux-target`, or the one `NETHERTUN_LINUX_VOLUME` names, so that two checkouts can run at once. | Docker |
 | `cargo xtask android` | On the Android device or emulator `adb` reaches, or the one `ANDROID_SERIAL` names, runs the unit tests and the suite as `adb`'s shell user, then builds the VPN app of `tests/android` with the SDK's own tools, installs it, runs the whole suite in it with the tunnel the system makes for it, prints each scenario's result, and runs the checks of a change of network, of sleep and, on an emulator, of a tunnel the system takes away in it. For those it switches the device's networks over `adb`, and it ends with airplane mode off, Wi-Fi on and the device awake; then it uninstalls the app. The runner takes one device at its start and names it in every command. Each run carries a name of its own, and only that run's lines in the system's log count: it passes where every line is one the app writes, every scenario of `tests/suite.rs` starts once and has one result after its start, none failed and at least one passed whole, and it prints how many passed, passed in part and were skipped. An emulator takes the VPN consent over `adb`. A device is taken only where `ANDROID_SERIAL` names it, and its user accepts the app's request on it. Run it after any change to the Android code. | The Android SDK in `ANDROID_HOME` with its platform tools, build tools, a platform and an NDK (`ANDROID_NDK_HOME`, or the newest in the SDK); Java 17; `zip`; the target of the device's ABI (`aarch64-linux-android` or `x86_64-linux-android`) |
 | `cargo xtask ios` | On the iPhone or iPad whose UDID `NETHERTUN_IOS_DEVICE` holds, runs the whole suite in the VPN app of `tests/ios`, signed for the team `NETHERTUN_IOS_TEAM` names, and uninstalls it. The run passes as Android's does. `cargo xtask ios --build` builds the app unsigned and runs nothing. `--network` runs in its place the checks of a change of network and of sleep, which ask you to act on the device. `tests/ios/README.md` says how to set up the device. Run it after any change to the iOS code, or the build alone where you have no device. | macOS with Xcode; the target `aarch64-apple-ios`; for a run, a device in Developer Mode and an Apple developer team |
-| `cargo xtask table` | Writes the README's table of features by system from `xtask/src/table.rs`. | |
+| `cargo xtask table` | Writes the README's table of features by platform from `xtask/src/table.rs`. | |
 | `cargo xtask rehearse` | Packages the crate as crates.io would take it, unpacks it outside the repository, runs the package's unit tests and builds its documentation there, and builds a small program that depends on it. Run it before a release, on a clean tree. | |
 | `cargo xtask gate <tag>` | Refuses a release unless the tag is `v` and the version, the changelog's entry for it is dated, and the package omits `publish` or sets it to `true`. | |
 | `cargo xtask notes` | Prints the changelog's entry for the version, the release's notes. | |
@@ -216,6 +216,7 @@ section, beside its example.
 | `tests/tunnel.rs` | The suite on macOS in a packet tunnel, with a stand-in for the system's provider |
 | `tests/windows.rs` | What only Windows has: the drivers' install and the library a program carries |
 | `GUIDE.md` | The guide to each use, which is also the `guide` module's documentation |
+| `REFERENCE.md` | What the crate does on each system in detail, its conditions and limitations. The README keeps to what a reader needs first and links here |
 | `skills/nethertun/SKILL.md` | The skill for the users' coding agents: the mistakes that compile and still harm a machine's network, and a tunnel client without them. The documentation tests compile its code, and a test in `xtask/src/skill.rs` checks its form and links. Change it with the API it shows |
 | `examples/` | Short programs for each major use |
 | `xtask/` | The checks, with the containers' images in `xtask/linux/`, `xtask/systemd/` and `xtask/mingw/`, the examples' run in `xtask/linux/examples.sh`, the README's table in `xtask/src/table.rs`, the release's rehearsal, gate and notes in `xtask/src/release.rs`, the phones' runs in `xtask/src/android.rs` and `xtask/src/ios.rs`, whose lines `xtask/src/records.rs` checks, and the check of the skill in `xtask/src/skill.rs` |

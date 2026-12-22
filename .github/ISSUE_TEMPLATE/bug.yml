@@ -7,7 +7,7 @@ body:
       value: |
         **Don't report a vulnerability here.** What [SECURITY.md](https://github.com/veiledproject/nethertun/blob/main/SECURITY.md) lists goes to a [private vulnerability report](https://github.com/veiledproject/nethertun/security/advisories/new) instead.
 
-        The README's [table of features by system](https://github.com/veiledproject/nethertun#readme) lists what each system does not support.
+        The README's [table of features by platform](https://github.com/veiledproject/nethertun#readme) lists what each system does not support.
   - type: input
     id: version
     attributes:

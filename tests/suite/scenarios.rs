@@ -2858,12 +2858,12 @@ fn mark(cell: &str) -> (bool, Option<usize>) {
     (yes, note)
 }
 
-/// The README's table of features by system says what `supported` says,
+/// The README's table of features by platform says what `supported` says,
 /// on this system, in one row for each capability.
 pub(crate) fn the_readme_table_tells_what_is_supported() {
     let readme = include_str!("../../README.md");
     let section = readme
-        .split("## Features by system")
+        .split("## Features by platform")
         .nth(1)
         .and_then(|s| s.split("\n## ").next())
         .unwrap();

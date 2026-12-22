@@ -36,7 +36,7 @@
 //! What a system cannot do at all fails at run time with
 //! [`ErrorKind::Unsupported`], whose message names the system and what it
 //! lacks, and [`supported`] says so beforehand; the [README's
-//! table](https://github.com/veiledproject/nethertun#features-by-system)
+//! table](https://github.com/veiledproject/nethertun#features-by-platform)
 //! shows each system's, and its notes where a capability is a wish, such as
 //! an interface's name, or depends on the arguments or on what the system
 //! holds, such as a combination a tunnel cannot hold, or a file the crate
