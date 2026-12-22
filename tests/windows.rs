@@ -218,6 +218,11 @@ fn a_drained_ring_is_not_readable() {
     panic!("the ring never emptied");
 }
 
+/// The longest another process of a test runs before it counts as stuck.
+/// It is no measure of speed: on a loaded machine PowerShell alone can take
+/// over ten seconds to start, and some processes start it several times.
+const STUCK: Duration = Duration::from_secs(240);
+
 /// Runs the test `name` again in a process of its own with `case` in
 /// `NETHERTUN_CASE`, and fails where it fails or runs longer than
 /// `limit`, which it is killed at: a case that would never end fails
@@ -255,7 +260,7 @@ fn an_idle_handover_ends_when_the_engine_closes_or_the_helper_stops() {
         // Each case in a process of its own, which is killed where it
         // would never end.
         for case in ["closes", "stops", "waits"] {
-            supervised(NAME, case, Duration::from_secs(60));
+            supervised(NAME, case, STUCK);
         }
         return;
     };
@@ -463,11 +468,7 @@ fn a_handed_wintun_makes_the_adapter() {
         // Start the child immediately after close. Under x64 emulation
         // it can otherwise miss the overlap with Wintun's cleanup.
         drop(Tun::create(&Config::new("nt-beside0")).unwrap());
-        supervised(
-            "a_handed_wintun_makes_the_adapter",
-            "embedded",
-            Duration::from_secs(60),
-        );
+        supervised("a_handed_wintun_makes_the_adapter", "embedded", STUCK);
         // Once the program has used the DLL beside it, even after the
         // adapter closes, it cannot switch to a second copy.
         let e = nethertun::setup(&Setup::new().with_wintun(&dll)).unwrap_err();
@@ -1045,9 +1046,7 @@ fn resolvers_are_refused_beside_an_empty_table_of_group_policy() {
             "Get-DnsClientNrptRule | Where-Object { $_.Namespace -contains '.nt-policy.example' } | Remove-DnsClientNrptRule -Force",
         );
     });
-    // The case starts PowerShell several times, which can take over ten
-    // seconds each on a loaded machine.
-    supervised(NAME, "policy", Duration::from_secs(240));
+    supervised(NAME, "policy", STUCK);
 }
 
 /// Returns the servers of the system's local rule for `nt-policy.example`.
@@ -1093,7 +1092,7 @@ fn two_programs_change_their_resolvers_at_once() {
         command
             .args(["--ignored", "--exact", "--nocapture", NAME])
             .env("NETHERTUN_CASE", domain);
-        Other::spawn(command, Duration::from_secs(60))
+        Other::spawn(command, STUCK)
     });
     for o in &others {
         o.wait_for("ready");
@@ -1564,7 +1563,7 @@ fn resolvers_take_effect_at_once_and_start_no_process() {
         );
     });
     for case in ["leaves", "cleans"] {
-        supervised(NAME, case, Duration::from_secs(60));
+        supervised(NAME, case, STUCK);
         assert_eq!(nrpt_holds("nt-lookup.example"), case == "leaves", "{case}");
     }
 }
@@ -1603,7 +1602,7 @@ fn the_resolver_rule_of_an_interface_gone_is_removed() {
             "the_resolver_rule_of_an_interface_gone_is_removed",
         ])
         .env("NETHERTUN_GONE_CHILD", "1");
-    let child = Other::spawn(command, Duration::from_secs(60));
+    let child = Other::spawn(command, STUCK);
     let line = child.line_with("index ");
     let index: u32 = line.split_once("index ").unwrap().1.trim().parse().unwrap();
     let set = Resolvers::new(["100.117.0.53".parse().unwrap()]).with_domain("gone.example");
