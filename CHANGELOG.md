@@ -8,7 +8,7 @@ in a way that breaks code raises the minor version (0.1 to 0.2), and a
 patch release (0.1.0 to 0.1.1) breaks nothing. Raising the oldest
 supported Rust is not counted as breaking.
 
-## [0.1.0] - 2026-12-22
+## [0.1.0] - 2026-12-23
 
 The first release: virtual network interfaces with the same API on
 Linux, macOS, Windows, Android and iOS.
