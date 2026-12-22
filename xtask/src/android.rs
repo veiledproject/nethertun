@@ -757,7 +757,6 @@ mod tests {
     #[cfg(unix)]
     impl FakeAdb {
         fn new() -> FakeAdb {
-            use std::os::unix::fs::PermissionsExt;
             let since = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap_or_default();
@@ -778,8 +777,16 @@ mod tests {
                 echo \"$*\" >>\"$here/calls\"\n\
                 if [ \"$3\" = get-state ]; then echo device; fi\n";
             let adb = dir.join("adb");
-            std::fs::write(&adb, script).unwrap();
-            std::fs::set_permissions(&adb, std::fs::Permissions::from_mode(0o755)).unwrap();
+            // Written by another process: a file this one has open for
+            // writing is inherited by a program that another test starts at
+            // that moment, and Linux refuses to run it until that closes.
+            let written = Command::new("/bin/sh")
+                .args(["-c", "printf %s \"$1\" >\"$0\" && chmod 755 \"$0\""])
+                .arg(&adb)
+                .arg(script)
+                .status()
+                .unwrap();
+            assert!(written.success());
             FakeAdb { dir }
         }
 
