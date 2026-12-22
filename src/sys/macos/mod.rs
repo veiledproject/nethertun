@@ -1409,7 +1409,68 @@ fn settle(dst: Prefix, tag: u8) -> io::Result<()> {
     // The watch retries a missed turn. Waiting here would add its
     // wait for the machine to that of a caller waiting behind it.
     let _turn = turn_within(Duration::ZERO)?;
+    // A removal forgets its route before it takes the turn. It settles the
+    // destination itself; where it fails, the route is recorded again, and
+    // the watch settles at its next try.
+    if unscoped_of(&rtsock::dump()?, dst.network()).is_some_and(|e| on_its_way_out(&e)) {
+        return Err(io::Error::other(
+            "a route to the destination is being removed",
+        ));
+    }
     settle_locked(dst, tag)
+}
+
+/// Returns the unscoped route to `dst` in `table`, but one the system made
+/// by itself.
+fn unscoped_of(table: &[rtsock::Entry], dst: Prefix) -> Option<rtsock::Entry> {
+    table
+        .iter()
+        .find(|e| e.prefix == dst && e.flags & RTF_IFSCOPE == 0 && !e.made_by_the_system())
+        .cloned()
+}
+
+/// Returns whether the unscoped row `e` is this process's to remove while
+/// no route of the program's names it: a removal has forgotten the route
+/// and not yet deleted the row, which is never the system's own.
+fn on_its_way_out(e: &rtsock::Entry) -> bool {
+    let gateway = e.gateway.filter(|_| e.flags & RTF_GATEWAY != 0);
+    let ours = changed(e.prefix, e.index, gateway, false)
+        || added(e.prefix, e.index, gateway, false)
+        || inherited(e.prefix, e.index, gateway).is_some();
+    ours && !crate::prefer::to(&Route::new(e.prefix))
+        .iter()
+        .any(|(i, r, _)| u32::from(e.index) == *i && gateway == r.gateway())
+}
+
+/// Returns `unscoped`, the row that holds a destination, unless
+/// [`on_its_way_out`] names it: taken for the system's, it would replace the
+/// route of the system's this process holds to put back. Such a row goes
+/// here, ahead of its own removal, which then finds it gone. Where another
+/// program holds the same route, it stays and is that program's.
+fn without_leaving(
+    unscoped: Option<rtsock::Entry>,
+    peers: &crate::sys::peers::Peer,
+) -> io::Result<Option<rtsock::Entry>> {
+    let Some(e) = unscoped.as_ref().filter(|e| on_its_way_out(e)) else {
+        return Ok(unscoped);
+    };
+    let via = via_of_entry(e);
+    let (index, gateway) = parts_of(via);
+    let shared = peers
+        .routes
+        .iter()
+        .any(|h| h.index == u32::from(index) && h.gateway == gateway);
+    if shared {
+        set_added(e.prefix, index, gateway, false, false);
+    } else if let Some(marked) = inherited(e.prefix, index, gateway) {
+        delete(e.prefix, via, if marked { MARK_ROUTE } else { 0 })?;
+    } else {
+        delete_own(e.prefix, via, false)?;
+    }
+    set_inherited(e.prefix, index, gateway, None);
+    set_changed(e.prefix, index, gateway, false, false);
+    own_rows(e.prefix, via, UNTAGGED)?;
+    Ok(unscoped.filter(|_| shared))
 }
 
 /// The turn at changing the routes: this process's, which the watch and
@@ -1564,9 +1625,7 @@ fn settle_alone(dst: Prefix, tag: u8, leaving: Leaving) -> io::Result<()> {
     if listed_displaced(&peers).is_some_and(|d| d.direct_helper()) {
         return wait_scoped(dst, &ours);
     }
-    let unscoped = rtsock::dump()?
-        .into_iter()
-        .find(|e| e.prefix == dst && e.flags & RTF_IFSCOPE == 0 && !e.made_by_the_system());
+    let unscoped = without_leaving(unscoped_of(&rtsock::dump()?, dst), &peers)?;
     // A route of the program's by its interface and gateway. The row may
     // be the system's own, there before the program asked for the route:
     // it stands for the program's while it is the unscoped one, and is
@@ -1796,6 +1855,16 @@ fn settle_handed_over(tag: u8, peers: &crate::sys::peers::Peer) -> io::Result<()
                 .collect()
         })
         .unwrap_or_default();
+    // One whose place a row on its way out still has comes back with that
+    // row's removal.
+    let table = if held.is_empty() {
+        Vec::new()
+    } else {
+        rtsock::dump()?
+    };
+    let held = held
+        .into_iter()
+        .filter(|d| !unscoped_of(&table, d.dst).is_some_and(|e| on_its_way_out(&e)));
     for d in held {
         if peers.everywhere.iter().any(|l| *l == d.ledger_line()) {
             d.release()?;
@@ -4115,6 +4184,62 @@ mod tests {
                 take(dst, there, 0).unwrap();
                 assert!(row().is_none(), "{dst} {there:?}");
                 take(dst, there, 0).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "changes the machine: run it in a virtual machine"]
+    fn a_route_being_removed_is_never_taken_for_the_systems() {
+        let _serial = crate::state::serial();
+        if std::env::var_os("NETHERTUN_ROOT").is_none() {
+            eprintln!("skipped: changes the machine");
+            return;
+        }
+        let tun = |address: &str| {
+            let config = crate::Config::new("utun").with_address(address.parse().unwrap());
+            crate::Tun::create(&config).unwrap()
+        };
+        // The system routes `a`'s network through it, until the program
+        // routes it through `b`.
+        let a = tun("10.86.11.5/24");
+        let b = tun("10.86.12.5/24");
+        let net: Prefix = "10.86.11.0/24".parse().unwrap();
+        let rows = || {
+            let mut rows: Vec<(u32, bool)> = rtsock::dump()
+                .unwrap()
+                .into_iter()
+                .filter(|e| e.prefix == net && !e.made_by_the_system())
+                .map(|e| (u32::from(e.index), e.flags & RTF_IFSCOPE != 0))
+                .collect();
+            rows.sort_unstable();
+            rows
+        };
+        let before = rows();
+        assert_eq!(before, [(a.index(), false)]);
+        for route in [Route::new(net), Route::new(net).preferred()] {
+            for watched in [true, false] {
+                crate::route::add(b.index(), &route, None).unwrap();
+                let during = rows();
+                assert!(during.contains(&(a.index(), true)), "{during:?}");
+                assert!(during.contains(&(b.index(), false)), "{during:?}");
+                // The removal has forgotten the route and waits its turn,
+                // which keeps the watch out until then.
+                let held = turn().unwrap();
+                crate::prefer::forget(b.index(), &route);
+                if watched {
+                    // The watch leaves the destination to the removal.
+                    drop(held);
+                    settle(net, UNTAGGED).unwrap_err();
+                    assert_eq!(rows(), during);
+                } else {
+                    // Another change there settles it without the route.
+                    settle_locked(net, UNTAGGED).unwrap();
+                    drop(held);
+                    assert_eq!(rows(), before);
+                }
+                remove_route(b.index(), &route, UNTAGGED).unwrap();
+                assert_eq!(rows(), before, "the system's route is not as it was");
             }
         }
     }
