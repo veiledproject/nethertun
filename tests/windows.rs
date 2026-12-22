@@ -1045,7 +1045,9 @@ fn resolvers_are_refused_beside_an_empty_table_of_group_policy() {
             "Get-DnsClientNrptRule | Where-Object { $_.Namespace -contains '.nt-policy.example' } | Remove-DnsClientNrptRule -Force",
         );
     });
-    supervised(NAME, "policy", Duration::from_secs(60));
+    // The case starts PowerShell several times, which can take over ten
+    // seconds each on a loaded machine.
+    supervised(NAME, "policy", Duration::from_secs(240));
 }
 
 /// Returns the servers of the system's local rule for `nt-policy.example`.
