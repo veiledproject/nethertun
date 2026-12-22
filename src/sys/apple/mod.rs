@@ -384,9 +384,37 @@ pub(crate) fn relay_end(fd: OwnedFd, flavor: u8) -> io::Result<std::os::unix::ne
     Ok(OwnedFd::from(file).into())
 }
 
+/// Writes `packet` to a relay's `socket`. A full one fails with
+/// `ENOBUFS`, in blocking mode too, rather than wait for its reader: that is
+/// told as `WouldBlock`, as every other full device tells it.
+pub(crate) fn relay_send(
+    socket: &std::os::unix::net::UnixDatagram,
+    packet: &[u8],
+) -> io::Result<()> {
+    const ENOBUFS: i32 = 55;
+    match socket.send(packet) {
+        Ok(_) => Ok(()),
+        Err(e) if e.raw_os_error() == Some(ENOBUFS) => Err(io::ErrorKind::WouldBlock.into()),
+        Err(e) => Err(e),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_full_relay_would_block() {
+        let (ours, theirs) = std::os::unix::net::UnixDatagram::pair().unwrap();
+        // Bounded: a socket's buffer holds far less than this.
+        let e = (0..100_000)
+            .find_map(|_| relay_send(&ours, &[0x45; 1200]).err())
+            .unwrap();
+        assert_eq!(e.kind(), io::ErrorKind::WouldBlock, "{e}");
+        // Room again once the other end reads.
+        theirs.recv(&mut [0; 2000]).unwrap();
+        relay_send(&ours, &[0x45; 1200]).unwrap();
+    }
 
     /// Two settings in memory, whose writes fail in turn as `fails` says:
     /// the next write of the setting first named fails, at the write or at

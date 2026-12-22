@@ -981,12 +981,17 @@ impl Device {
                 Err(e)
                     if e.kind() == std::io::ErrorKind::WouldBlock
                         && !relay
-                        && self.reads_for_program()
+                        && (self.reads_for_program() || cfg!(target_vendor = "apple"))
                         && !self.nonblocking.load(std::sync::atomic::Ordering::Acquire) =>
                 {
                     use std::os::fd::AsRawFd;
                     sys::wait::writable(self.inner.as_fd().as_raw_fd(), Duration::from_secs(1))
                         .map_err(|e| Error::system("waiting to write a packet", e))?;
+                    // Apple's systems call a relay's socket writable while
+                    // its other end is full.
+                    if cfg!(target_vendor = "apple") {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
                 }
                 r => return r.map_err(|e| self.failed("writing a packet", e)),
             }
@@ -1558,6 +1563,43 @@ pub(crate) mod tests {
         assert_eq!(device.read(&mut buf).unwrap_err().kind(), ErrorKind::Gone);
         let packet = v4([10, 9, 0, 1], 40, false);
         assert_eq!(device.write(&packet).unwrap_err().kind(), ErrorKind::Gone);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_write_to_a_full_relay_waits_or_would_block() {
+        const PACKETS: usize = 5000;
+        let packet = v4([10, 9, 0, 1], 1200, false);
+        let (inner, system) = over_pair(Kind::Tun);
+        let device = Device::new(inner, Kind::Tun);
+        // Non-blocking, a full device says so. Bounded: the socket's buffer
+        // holds far less than this.
+        device.set_nonblocking(true).unwrap();
+        let mut held = 0;
+        let e = loop {
+            assert!(held < 100_000, "the relay never filled");
+            match device.write(&packet) {
+                Ok(()) => held += 1,
+                Err(e) => break e,
+            }
+        };
+        assert_eq!(e.kind(), ErrorKind::WouldBlock, "{e}");
+        // Blocking, a write waits for the reader, and no packet is lost.
+        device.set_nonblocking(false).unwrap();
+        system
+            .set_read_timeout(Some(Duration::from_secs(20)))
+            .unwrap();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let mut buf = [0u8; 2000];
+                for _ in 0..held + PACKETS {
+                    assert_eq!(system.recv(&mut buf).unwrap(), packet.len());
+                }
+            });
+            for _ in 0..PACKETS {
+                device.write(&packet).unwrap();
+            }
+        });
     }
 
     /// Returns a TUN device over one end of a socket pair, as an engine's

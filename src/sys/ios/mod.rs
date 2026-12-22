@@ -229,7 +229,7 @@ impl Device {
     pub(crate) fn write(&self, packet: &[u8]) -> io::Result<()> {
         match self {
             Device::Utun(u) => u.write(packet),
-            Device::Relay(r) => r.send(packet).map(drop),
+            Device::Relay(r) => super::apple::relay_send(r, packet),
         }
     }
 

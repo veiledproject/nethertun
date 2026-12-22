@@ -3021,7 +3021,7 @@ impl Device {
         match self {
             Device::Utun(u) => u.write(packet),
             Device::Ethernet(tap) => tap.ethernet.bpf().write(packet),
-            Device::Relay(r) => r.send(packet).map(drop),
+            Device::Relay(r) => super::apple::relay_send(r, packet),
         }
     }
 
