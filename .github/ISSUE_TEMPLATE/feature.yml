@@ -1,0 +1,30 @@
+name: Feature request
+description: Something the crate could offer that it does not.
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Nethertun has the same API on Linux, macOS, Windows, Android and iOS, and changes only what the program asks for. It chooses no address, route or gateway, and holds no protocol and no policy of its own.
+  - type: textarea
+    id: need
+    attributes:
+      label: What you want to do
+      description: What your program needs to do, and what stops it today.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What the crate could offer
+      description: How the API could look, if you have an idea.
+  - type: textarea
+    id: systems
+    attributes:
+      label: The systems
+      description: Which systems offer this, and how, as far as you know.
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: What you do instead
+      description: How you work around it today, if you do.

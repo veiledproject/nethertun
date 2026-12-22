@@ -1,0 +1,63 @@
+name: Bug
+description: Something the crate does that it should not, or does not do that it should.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Don't report a vulnerability here.** What [SECURITY.md](https://github.com/veiledproject/nethertun/blob/main/SECURITY.md) lists goes to a [private vulnerability report](https://github.com/veiledproject/nethertun/security/advisories/new) instead.
+
+        The README's [table of features by system](https://github.com/veiledproject/nethertun#readme) lists what each system does not support.
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The release of Nethertun, or the commit if you build from the repository.
+      placeholder: "0.1.0"
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: Platform
+      description: The operating system, its version, and the architecture.
+      placeholder: "Debian 13, x86_64"
+    validations:
+      required: true
+  - type: input
+    id: rust
+    attributes:
+      label: Rust
+      description: The output of `rustc --version`.
+    validations:
+      required: true
+  - type: textarea
+    id: observed
+    attributes:
+      label: What happened
+      description: What the program did, with the error it got, if any.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: How to reproduce it
+      description: The shortest program that shows the problem, and how to run it.
+      render: rust
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Output
+      description: >-
+        Anything else that helps, such as the program's output, or the
+        system's interfaces and routes. They can identify your network:
+        remove the addresses and names that the problem does not need.
+      render: text

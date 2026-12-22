@@ -1,0 +1,37 @@
+/target
+.DS_Store
+
+# Local editor and tool settings
+.vscode/
+.idea/
+AGENTS.md
+CLAUDE.md
+CLAUDE.local.md
+GEMINI.md
+.claude/
+.mcp.json
+.gemini/
+.codex/
+.cursor/
+.cursorrules
+.cursorignore
+.windsurf/
+.windsurfrules
+.github/copilot-instructions.md
+.aider*
+.continue/
+.clinerules
+.roo/
+.junie/
+.kiro/
+.amazonq/
+.augment/
+.opencode/
+.specstory/
+
+# The suite's apps for phones, each a crate of its own
+/tests/android/Cargo.lock
+/tests/android/target
+/tests/ios/Cargo.lock
+/tests/ios/target
+xcuserdata/

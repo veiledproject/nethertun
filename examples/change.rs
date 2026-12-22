@@ -1,0 +1,52 @@
+//! Changes a running interface while another thread reads its packets:
+//! `apply` takes a new description, does only what differs, and leaves the
+//! interface as it was where a step fails. The errors mean the same on
+//! every system, so the program decides by their kind.
+//!
+//! Makes an interface, so run it as root, or as an administrator on
+//! Windows: `cargo run --example change`
+
+use std::time::Duration;
+
+use nethertun::{Config, ErrorKind, Route, Tun, system};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let first = Config::new("tun0").with_address("10.14.0.2/24".parse()?);
+    let tun = Tun::create(&first)?;
+    // The MTU the system gave the interface, to put back at the end.
+    let system_mtu = system::interfaces()?
+        .into_iter()
+        .find(|i| i.index == tun.index())
+        .ok_or("the interface is not listed")?
+        .mtu;
+    std::thread::scope(|s| -> Result<(), Box<dyn std::error::Error>> {
+        s.spawn(|| {
+            let mut packet = vec![0; 65_535];
+            for _ in 0..20 {
+                if tun.readable(Duration::from_millis(500)).unwrap_or(false)
+                    && let Ok(n) = tun.read(&mut packet)
+                {
+                    println!("read {n} bytes");
+                }
+            }
+        });
+        // A new MTU and route, from the description the interface holds.
+        let office = Route::new("10.15.0.0/16".parse()?);
+        let second = tun.config().with_mtu(1280).with_route(office);
+        tun.apply(&second)?;
+        println!("{} holds {:?}", tun.name(), tun.config());
+        // A gateway outside the interface's networks is refused, and the
+        // interface keeps what it held.
+        let far = second
+            .clone()
+            .with_route(Route::new("10.16.0.0/16".parse()?).with_gateway("192.0.2.1".parse()?));
+        match tun.apply(&far) {
+            Err(e) if e.kind() == ErrorKind::Refused => println!("refused: {e}"),
+            other => other?,
+        }
+        // The route goes again, and the MTU goes back to the system's.
+        tun.apply(&tun.config().without_route(office).with_mtu(system_mtu))?;
+        Ok(())
+    })?;
+    Ok(())
+}

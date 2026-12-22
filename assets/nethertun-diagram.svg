@@ -1,0 +1,79 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 700" role="img" aria-labelledby="nt-t nt-d"><title id="nt-t">A device with Ethernet, Wi-Fi and a virtual interface from Nethertun</title><desc id="nt-d">Applications use the operating system, which has three network interfaces. Ethernet leads to the network outside by wire and Wi-Fi by radio. The Nethertun interface leads to your software, inside the device.</desc><style>text{font-family:ui-sans-serif,-apple-system,&quot;Segoe UI&quot;,&quot;Helvetica Neue&quot;,Arial,sans-serif}.m{font-family:ui-monospace,&quot;SF Mono&quot;,Menlo,Consolas,monospace}</style>
+<rect width="1200" height="700" fill="#04060b"/>
+<path d="M66 30H1150V646L1126 670H690V492H50V46Z" fill="#070b14" stroke="#57738a" stroke-width="1.5"/>
+<text x="78" y="66" fill="#7b9cb4" font-size="13" text-anchor="start" font-weight="500" letter-spacing="3" class="m">YOUR DEVICE</text>
+<path d="M260 84H440V122L430 132H250V94Z" fill="#0b0f14" stroke="#57738a" stroke-width="1.5" />
+<text x="345" y="114" fill="#d9e4ee" font-size="17" text-anchor="middle" font-weight="400">Browser</text>
+<path d="M345 132V164" stroke="#57738a" stroke-width="1.5"/>
+<path d="M480 84H660V122L650 132H470V94Z" fill="#0b0f14" stroke="#57738a" stroke-width="1.5" />
+<text x="565" y="114" fill="#d9e4ee" font-size="17" text-anchor="middle" font-weight="400">Mail</text>
+<path d="M565 132V164" stroke="#57738a" stroke-width="1.5"/>
+<path d="M700 84H880V122L870 132H690V94Z" fill="#0b0f14" stroke="#57738a" stroke-width="1.5" />
+<text x="785" y="114" fill="#d9e4ee" font-size="17" text-anchor="middle" font-weight="400">Games</text>
+<path d="M785 132V164" stroke="#57738a" stroke-width="1.5"/>
+<path d="M920 84H1100V122L1090 132H910V94Z" fill="#0b0f14" stroke="#57738a" stroke-width="1.5" />
+<text x="1005" y="114" fill="#d9e4ee" font-size="17" text-anchor="middle" font-weight="400">Any other app</text>
+<path d="M1005 132V164" stroke="#57738a" stroke-width="1.5"/>
+<path d="M92 164H1122V224L1108 238H78V178Z" fill="#10161d" stroke="#7b9cb4" stroke-width="1.5" />
+<text x="600" y="196" fill="#eef4f9" font-size="20" text-anchor="middle" font-weight="500">Operating system</text>
+<text x="600" y="221" fill="#8a9bb0" font-size="15" text-anchor="middle" font-weight="400">routes · addresses · DNS</text>
+<rect x="148" y="238" width="9" height="26" fill="#57738a" opacity="0.55"/>
+<rect x="165" y="238" width="9" height="26" fill="#57738a" opacity="0.55"/>
+<rect x="182" y="238" width="9" height="26" fill="#57738a" opacity="0.55"/>
+<rect x="199" y="238" width="9" height="26" fill="#57738a" opacity="0.55"/>
+<rect x="216" y="238" width="9" height="26" fill="#57738a" opacity="0.55"/>
+<rect x="233" y="238" width="9" height="26" fill="#57738a" opacity="0.55"/>
+<rect x="250" y="238" width="9" height="26" fill="#57738a" opacity="0.55"/>
+<rect x="267" y="238" width="9" height="26" fill="#57738a" opacity="0.55"/>
+<rect x="284" y="238" width="9" height="26" fill="#57738a" opacity="0.55"/>
+<path d="M112 264H348V398L334 412H98V278Z" fill="#0b0f14" stroke="#57738a" stroke-width="1.5" />
+<text x="223.0" y="324" fill="#d9e4ee" font-size="21" text-anchor="middle" font-weight="500">Ethernet</text>
+<text x="223.0" y="351" fill="#8a9bb0" font-size="14" text-anchor="middle" font-weight="400" class="m">eth0</text>
+<path d="M199.0 390H247.0V412H199.0Z" fill="#04060b" stroke="#57738a" stroke-width="1.5"/>
+<rect x="442" y="238" width="9" height="26" fill="#57738a" opacity="0.55"/>
+<rect x="459" y="238" width="9" height="26" fill="#57738a" opacity="0.55"/>
+<rect x="476" y="238" width="9" height="26" fill="#57738a" opacity="0.55"/>
+<rect x="493" y="238" width="9" height="26" fill="#57738a" opacity="0.55"/>
+<rect x="510" y="238" width="9" height="26" fill="#57738a" opacity="0.55"/>
+<rect x="527" y="238" width="9" height="26" fill="#57738a" opacity="0.55"/>
+<rect x="544" y="238" width="9" height="26" fill="#57738a" opacity="0.55"/>
+<rect x="561" y="238" width="9" height="26" fill="#57738a" opacity="0.55"/>
+<rect x="578" y="238" width="9" height="26" fill="#57738a" opacity="0.55"/>
+<path d="M406 264H642V398L628 412H392V278Z" fill="#0b0f14" stroke="#57738a" stroke-width="1.5" />
+<text x="517.0" y="324" fill="#d9e4ee" font-size="21" text-anchor="middle" font-weight="500">Wi-Fi</text>
+<text x="517.0" y="351" fill="#8a9bb0" font-size="14" text-anchor="middle" font-weight="400" class="m">wlan0</text>
+<rect x="845" y="238" width="9" height="26" fill="#8ec9f0" opacity="1"/>
+<rect x="862" y="238" width="9" height="26" fill="#8ec9f0" opacity="1"/>
+<rect x="879" y="238" width="9" height="26" fill="#8ec9f0" opacity="1"/>
+<rect x="896" y="238" width="9" height="26" fill="#8ec9f0" opacity="1"/>
+<rect x="913" y="238" width="9" height="26" fill="#8ec9f0" opacity="1"/>
+<rect x="930" y="238" width="9" height="26" fill="#8ec9f0" opacity="1"/>
+<rect x="947" y="238" width="9" height="26" fill="#8ec9f0" opacity="1"/>
+<rect x="964" y="238" width="9" height="26" fill="#8ec9f0" opacity="1"/>
+<rect x="981" y="238" width="9" height="26" fill="#8ec9f0" opacity="1"/>
+<path d="M809 264H1045V398L1031 412H795V278Z" fill="#0f1a26" stroke="#8ec9f0" stroke-width="2.5" />
+<text x="920.0" y="336" fill="#eef4f9" font-size="23" text-anchor="middle" font-weight="500">Nethertun</text>
+<text x="920.0" y="362" fill="#8ec9f0" font-size="14" text-anchor="middle" font-weight="400" class="m">tun0</text>
+<path d="M896.0 390H944.0V412H896.0Z" fill="#04060b" stroke="#8ec9f0" stroke-width="1.5"/>
+<text x="920" y="300" fill="#ff5a3c" font-size="12" text-anchor="middle" font-weight="500" letter-spacing="2" class="m">VIRTUAL</text>
+<path d="M50 456H203M243 456H487M547 456H890M950 456H1150" stroke="#7b9cb4" stroke-width="2"/>
+<path d="M223 412V566" stroke="#57738a" stroke-width="5"/>
+<path d="M517 412V440" stroke="#57738a" stroke-width="2.5"/>
+<path d="M501 456L517 462.72L533 456" fill="none" stroke="#57738a" stroke-width="4"/>
+<path d="M487 482L517 494.6L547 482" fill="none" stroke="#57738a" stroke-width="4"/>
+<path d="M473 508L517 526.48L561 508" fill="none" stroke="#57738a" stroke-width="4"/>
+<path d="M459 534L517 558.36L575 534" fill="none" stroke="#57738a" stroke-width="4"/>
+<path d="M106 566H634L618 632H90Z" fill="none" stroke="#57738a" stroke-width="1.5" stroke-dasharray="5 6"/>
+<text x="362" y="597" fill="#d9e4ee" font-size="19" text-anchor="middle" font-weight="500">Network</text>
+<text x="362" y="620" fill="#8a9bb0" font-size="14" text-anchor="middle" font-weight="400">LAN · internet</text>
+<path d="M920 412V552" stroke="#ff5a3c" stroke-width="5"/>
+<path d="M920 430L926 436L920 442L914 436Z" fill="#eef4f9"/>
+<path d="M920 445L931 456L920 467L909 456Z" fill="#ff5a3c"/>
+<path d="M920 484L926 490L920 496L914 490Z" fill="#eef4f9"/>
+<path d="M920 518L926 524L920 530L914 524Z" fill="#eef4f9"/>
+<text x="946" y="498" fill="#8a9bb0" font-size="14" text-anchor="start" font-weight="400">IP packets</text>
+<text x="946" y="518" fill="#8a9bb0" font-size="14" text-anchor="start" font-weight="400">or Ethernet frames</text>
+<path d="M744 552H1110V630L1096 644H730V566Z" fill="#160d10" stroke="#ff5a3c" stroke-width="2.5" />
+<text x="920" y="591" fill="#eef4f9" font-size="24" text-anchor="middle" font-weight="500">Your software</text>
+<text x="920" y="619" fill="#d9e4ee" font-size="15" text-anchor="middle" font-weight="400">VPN · private network · firewall · simulator</text>
+</svg>

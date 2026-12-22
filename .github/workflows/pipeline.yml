@@ -1,0 +1,250 @@
+# Every check of the crate, called by `ci.yml` and by `release.yml`. The
+# jobs run in parallel:
+#
+# - what is the same everywhere, once: `cargo xtask ci`, which lints and
+#   documents the crate for every system, and builds it with the oldest
+#   Rust;
+# - the whole suite on real interfaces, on each system: Linux in the
+#   containers of `cargo xtask linux`, macOS and Windows on the runner
+#   itself, and Android in an emulator;
+# - the tests that need no interface in the iOS simulator, which runs no
+#   packet tunnel;
+# - the tests built and linked for arm64 phones, Android's and Apple's;
+# - the Windows build linked with MinGW-w64;
+# - the package as crates.io would take it.
+#
+# The tests on macOS and Windows change the routes, name servers and
+# drivers of the machine they run on. Each runner is a virtual machine made
+# for its job and thrown away after it.
+#
+# Nothing is cached: the crate depends on no other, so a build is short,
+# and no cache can carry code from a branch into a release.
+name: pipeline
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read # to check out the repository
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+# Every step in bash but those of Windows: PowerShell expands no wildcard,
+# and a failing command passes there when a later one succeeds.
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  shared:
+    name: Shared checks
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    steps:
+      # Actions are pinned by commit, because a tag can be moved to other
+      # code. The token is not kept in the checkout, where a build could
+      # read it.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: cargo xtask targets
+      - run: cargo xtask ci
+
+  # The newest image of each system, named rather than `-latest`, so a move
+  # to another release of a system is a change of its own here.
+  linux:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Linux x64, runner: ubuntu-26.04 }
+          - { name: Linux arm64, runner: ubuntu-26.04-arm }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Docker Hub has refused the runners' pulls: take its images from
+      # Google's mirror first.
+      - uses: $/.github/actions/docker-mirror
+      # The container is given /dev/net/tun, which the module makes.
+      - run: sudo modprobe tun
+      - run: cargo xtask linux
+
+  mingw:
+    name: Windows with MinGW
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/docker-mirror
+      - run: cargo xtask mingw
+
+  macos:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: macOS arm64, runner: macos-26 }
+          - { name: macOS x64, runner: macos-26-intel }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: cargo test --locked --lib --test macos --test suite --test tunnel --no-run
+      # Root keeps the user's PATH and HOME, where rustup is.
+      - name: The unit tests and the suite, as root
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" NETHERTUN_ROOT=1 \
+            cargo test --locked --no-fail-fast --lib --test macos --test suite --test tunnel \
+            -- --include-ignored --test-threads=1
+
+  windows:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      # `drivers` is the folder of the architecture in both archives.
+      matrix:
+        include:
+          - { name: Windows x64, runner: windows-2025, drivers: amd64 }
+          - { name: Windows arm64, runner: windows-11-arm, drivers: arm64 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    env:
+      DRIVERS: ${{ matrix.drivers }}
+      # The releases CONTRIBUTING.md names, each checked against its hash.
+      WINTUN_URL: https://www.wintun.net/builds/wintun-0.14.1.zip
+      WINTUN_SHA256: 07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51
+      TAP_URL: https://github.com/OpenVPN/tap-windows6/releases/download/9.27.0/dist.win10.zip
+      TAP_SHA256: 36e2609b7ceefedcb978ce5c48caf9e0e5af83423717c4e2e3c1d7ebca8f62a5
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Fetch the drivers
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $folder = Join-Path $env:RUNNER_TEMP 'drivers'
+          New-Item -ItemType Directory $folder | Out-Null
+          foreach ($name in 'WINTUN', 'TAP') {
+              $zip = Join-Path $folder "$name.zip"
+              Invoke-WebRequest ([Environment]::GetEnvironmentVariable("${name}_URL")) -OutFile $zip -MaximumRetryCount 3 -RetryIntervalSec 5 -TimeoutSec 120
+              $hash = (Get-FileHash $zip -Algorithm SHA256).Hash
+              if ($hash -ne [Environment]::GetEnvironmentVariable("${name}_SHA256")) { throw "$zip is not the pinned download: $hash" }
+              Expand-Archive $zip -DestinationPath $folder
+          }
+          $wintun = (Resolve-Path "$folder/wintun/bin/$env:DRIVERS/wintun.dll").Path
+          $tap = (Resolve-Path "$folder/dist.win10/$env:DRIVERS").Path
+          foreach ($file in $wintun, "$tap/tap0901.sys", "$tap/tap0901.cat") {
+              $status = (Get-AuthenticodeSignature $file).Status
+              if ($status -ne 'Valid') { throw "$file is not validly signed: $status" }
+          }
+          "NETHERTUN_WINTUN=$wintun" >> $env:GITHUB_ENV
+          "NETHERTUN_TAP_INF=$tap\OemVista.inf" >> $env:GITHUB_ENV
+      - name: Build the tests, with wintun.dll beside each
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          cargo clippy --locked --all-targets -- --deny warnings
+          cargo test --locked --no-run
+          Get-ChildItem -Recurse target -Filter '*.exe' |
+              Select-Object -ExpandProperty DirectoryName -Unique |
+              ForEach-Object { Copy-Item $env:NETHERTUN_WINTUN $_ -Force }
+      # The runner's account is an administrator.
+      - name: The unit tests and the suite
+        run: cargo test --locked --no-fail-fast -- --include-ignored --test-threads=1
+        env:
+          NETHERTUN_ROOT: 1
+
+  android:
+    name: Android
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    env:
+      IMAGE: system-images;android-36;google_apis;x86_64
+      ANDROID_SERIAL: emulator-5554
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The emulator runs at the processor's speed only with KVM, whose
+      # device the runner's user may not open at first.
+      - name: Open KVM to the runner's user
+        run: sudo chmod 666 /dev/kvm
+      - name: Install the emulator and its system
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install emulator platform-tools "$IMAGE" > /dev/null
+          echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd --name nethertun --package "$IMAGE"
+          rustup target add x86_64-linux-android aarch64-linux-android
+      # Phones are arm64, which the emulator on this runner cannot run.
+      - name: Build and link the tests for an arm64 phone
+        run: |
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang"
+          cargo test --locked --target aarch64-linux-android --lib --test suite --no-run
+      # One step, so that the emulator ends with it.
+      - name: The unit tests and the suite, in the emulator
+        run: |
+          export PATH="$JAVA_HOME_17_X64/bin:$PATH" JAVA_HOME="$JAVA_HOME_17_X64"
+          adb="$ANDROID_HOME/platform-tools/adb"
+          "$ANDROID_HOME/emulator/emulator" -avd nethertun -port "${ANDROID_SERIAL#emulator-}" \
+            -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect \
+            > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          emulator=$!
+          trap '"$adb" emu kill > /dev/null 2>&1 || true; kill "$emulator" 2> /dev/null || true' EXIT
+          for _ in $(seq 300); do
+            up=$(timeout 10 "$adb" shell getprop sys.boot_completed 2> /dev/null | tr -d '\r') || up=
+            if [ "$up" = 1 ]; then break; fi
+            sleep 1
+          done
+          if [ "$up" != 1 ]; then
+            cat "$RUNNER_TEMP/emulator.log"
+            echo "::error::The emulator did not start."
+            exit 1
+          fi
+          cargo xtask android
+
+  ios:
+    name: iOS
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+      # An iPhone runs only signed apps, so its build is linked, not run.
+      - name: Build and link the tests for an iPhone
+        run: cargo test --locked --target aarch64-apple-ios --lib --test suite --no-run
+      - name: Build the suite's app, unsigned
+        run: cargo xtask ios --build
+      - name: Start a simulator
+        run: |
+          device=$(xcrun simctl list devices available --json \
+            | jq -r '[.devices | to_entries[] | select(.key | contains(".iOS-")) | .value[] | select(.name | startswith("iPhone"))] | last | .udid // empty')
+          test -n "$device"
+          xcrun simctl bootstatus "$device" -b
+          echo "CARGO_TARGET_AARCH64_APPLE_IOS_SIM_RUNNER=xcrun simctl spawn $device" >> "$GITHUB_ENV"
+      - name: The unit tests and the suite's part, in the simulator
+        run: cargo test --locked --no-fail-fast --target aarch64-apple-ios-sim --lib --test suite -- --test-threads=1
+
+  package:
+    name: Package
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: cargo xtask rehearse

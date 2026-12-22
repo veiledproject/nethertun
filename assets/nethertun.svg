@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <title>Nethertun</title>
+  <rect width="512" height="512" fill="#04060b"/>
+  <path fill="#eef4f9" d="M120 236V92H164L252 219 236 236H220L172 167V236Z
+    M340 236V131L392 92V236Z"/>
+  <path stroke="#7b9cb4" stroke-width="8" d="M56 256H206M306 256H456"/>
+  <path fill="#ff5a3c" d="M256 236 276 256 256 276 236 256Z"/>
+  <path fill="#8ec9f0" d="M392 276V420H348L260 293 276 276H292L340 345V276Z
+    M172 276V381L120 420V276Z"/>
+</svg>

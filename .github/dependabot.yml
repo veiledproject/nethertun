@@ -1,0 +1,39 @@
+# Proposes updates of the workflows' actions, the containers' images and
+# the crates, each as a pull request to review before it is merged.
+# Actions are pinned to a commit hash with their version in a comment,
+# and images to a digest beside their release tag. A release is proposed
+# only a week after it is out, so one that is pulled or found to be
+# compromised soon after is never proposed.
+#
+# The Rust of every image must stay the release rust-toolchain.toml names:
+# a proposal of it is a notice to move both by hand. The crate depends on
+# no other; the entry for crates is there for the day xtask does.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directories: ["/", "/.github/actions/*"]
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ["*"]
+  - package-ecosystem: docker
+    directories: ["/xtask/linux", "/xtask/mingw", "/xtask/systemd"]
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      images:
+        patterns: ["*"]
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      crates:
+        patterns: ["*"]

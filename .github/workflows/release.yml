@@ -1,0 +1,148 @@
+# Releases Nethertun when a version tag such as v0.1.0 is pushed: checks
+# the tag against the manifest and the changelog, runs the whole pipeline
+# on the tagged commit, publishes the crate, makes a GitHub release and
+# starts the rebuild of the site, nethertun.dev.
+#
+# Publishing runs in the `release` environment, which only `v*` tags may
+# deploy to and which waits for a maintainer's approval. crates.io's
+# trusted publishing works only for a crate it has, so the first release
+# uses the token in the environment's secret CRATES_IO_TOKEN. Without
+# the secret, crates.io checks this workflow's identity instead and gives
+# the run a token of its own: configure that for the crate after the first
+# release, then delete the secret. The `site` environment, also for `v*`
+# tags alone, holds the private key of the organization's app that may
+# start the workflows of veiledproject/nethertun-site, and nothing else.
+name: release
+
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+
+permissions:
+  contents: read # to check out the repository
+
+# One release at a time, and none cancelled halfway.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  gate:
+    name: Gate
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: The tag is on main
+        run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+      - run: cargo xtask gate "$GITHUB_REF_NAME"
+
+  pipeline:
+    name: Pipeline
+    needs: gate
+    permissions:
+      contents: read # to check out the repository
+    uses: $/.github/workflows/pipeline.yml
+
+  publish:
+    name: Publish
+    needs: [gate, pipeline]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    environment: release
+    permissions:
+      contents: read # to check out the tagged commit
+      id-token: write # for trusted publishing: crates.io checks the workflow's identity
+    env:
+      HAS_TOKEN: ${{ secrets.CRATES_IO_TOKEN != '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: A token from crates.io
+        id: auth
+        if: env.HAS_TOKEN != 'true'
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+      # Cargo waits until crates.io's index has the crate.
+      - run: cargo publish --locked --package nethertun
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CRATES_IO_TOKEN || steps.auth.outputs.token }}
+
+  github-release:
+    name: GitHub release
+    needs: publish
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: write # to create the release for the tag
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: cargo xtask notes > "$RUNNER_TEMP/notes.md"
+      - run: gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/notes.md" --verify-tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  site:
+    name: Site
+    needs: github-release
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    # Only release tags may use the environment. It holds the private key
+    # of the organization's app that may start the site's workflows, and
+    # nothing else; the app's client ID is a variable of it.
+    environment: site
+    permissions: {}
+    env:
+      HAS_KEY: ${{ secrets.SITE_APP_PRIVATE_KEY != '' }}
+    steps:
+      # The site reads the latest release from crates.io as it builds, so
+      # starting its workflow is all a release needs to do, once crates.io
+      # serves the release: right after publishing it may still give the
+      # one before. Wait at most ten minutes.
+      - name: Wait until crates.io serves the release
+        if: env.HAS_KEY == 'true'
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          end=$((SECONDS + 600))
+          while [ "$SECONDS" -lt "$end" ]; do
+            latest=$(curl --silent --fail --max-time 20 \
+              --user-agent "nethertun-release (github.com/veiledproject/nethertun)" \
+              https://crates.io/api/v1/crates/nethertun \
+              | jq -r '.crate.max_stable_version') || latest=""
+            if [ "$latest" = "$version" ]; then exit 0; fi
+            sleep 10
+          done
+          echo "::error::crates.io did not serve nethertun $version within ten minutes."
+          exit 1
+      # A token that lasts an hour, for the site's repository and its
+      # workflows alone, revoked when the job ends.
+      - name: A token for the site
+        id: token
+        if: env.HAS_KEY == 'true'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.SITE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.SITE_APP_PRIVATE_KEY }}
+          owner: veiledproject
+          repositories: nethertun-site
+          permission-actions: write
+      - name: Start the site's deployment
+        if: env.HAS_KEY == 'true'
+        run: gh workflow run pages.yml --repo veiledproject/nethertun-site --ref main
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+      - name: No key for the site
+        if: env.HAS_KEY != 'true'
+        run: echo "::notice::The site environment has no SITE_APP_PRIVATE_KEY, so the site was not rebuilt."

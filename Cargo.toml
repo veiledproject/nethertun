@@ -1,0 +1,56 @@
+[package]
+name = "nethertun"
+version = "0.1.0"
+description = "Virtual network interfaces (TUN and TAP) with the same API on Linux, macOS, Windows, Android and iOS"
+edition = "2024"
+rust-version = "1.92"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/veiledproject/nethertun"
+homepage = "https://nethertun.dev"
+documentation = "https://docs.rs/nethertun"
+keywords = ["tun", "tap", "tunnel", "vpn", "network"]
+categories = ["network-programming", "os"]
+include = ["src/**", "examples/**", "Cargo.toml", "README.md", "GUIDE.md", "skills/**", "CHANGELOG.md", "CONTRIBUTING.md", "MAINTAINERS.md", "SECURITY.md", "LICENSE-MIT", "LICENSE-APACHE"]
+
+[dependencies]
+
+# One page for each system the crate serves; 32-bit Linux and Android are
+# not among them.
+[package.metadata.docs.rs]
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "aarch64-apple-darwin",
+    "x86_64-pc-windows-msvc",
+    "aarch64-linux-android",
+    "aarch64-apple-ios",
+]
+
+[workspace]
+members = ["xtask"]
+
+# The crate makes the calls to the kernel that safe Rust cannot, so
+# `unsafe` is allowed, and every unsafe block must say why it is sound and
+# hold one unsafe operation.
+[lints.rust]
+missing_docs = "warn"
+trivial_numeric_casts = "warn"
+unreachable_pub = "warn"
+unused_lifetimes = "warn"
+unused_qualifications = "warn"
+missing_debug_implementations = "warn"
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+must_use_candidate = "allow"
+similar_names = "allow"
+match_same_arms = "allow"
+dbg_macro = "warn"
+todo = "warn"
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+unreachable = "warn"
+allow_attributes = "warn"
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"

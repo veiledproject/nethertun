@@ -1,0 +1,40 @@
+# The library of the suite's Android app: see README.md. A crate of its
+# own, outside the repository's workspace, which `cargo xtask android`
+# builds for the device.
+[package]
+name = "suite"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+[dependencies]
+nethertun = { path = "../.." }
+
+[workspace]
+
+# The repository's lints, as in its own manifest: every unsafe block says
+# why it is sound and holds one unsafe operation. The scenarios this
+# library runs check by panicking, as tests do.
+[lints.rust]
+missing_docs = "warn"
+trivial_numeric_casts = "warn"
+unreachable_pub = "warn"
+unused_lifetimes = "warn"
+unused_qualifications = "warn"
+missing_debug_implementations = "warn"
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+must_use_candidate = "allow"
+similar_names = "allow"
+match_same_arms = "allow"
+dbg_macro = "warn"
+todo = "warn"
+allow_attributes = "warn"
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"

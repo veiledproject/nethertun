@@ -1,0 +1,19 @@
+# Has the runner's Docker pull Docker Hub's images through Google's mirror,
+# mirror.gcr.io, before Docker Hub itself. Docker Hub has refused the
+# runners' pulls, and every image is pinned by digest, so the mirror serves
+# exactly the image that Docker Hub would. On a miss, Docker falls back to
+# Docker Hub.
+name: Docker Hub mirror
+description: Pull Docker Hub images through mirror.gcr.io first
+runs:
+  using: composite
+  steps:
+    - name: Use mirror.gcr.io for Docker Hub
+      shell: bash
+      run: |
+        config=/etc/docker/daemon.json
+        current=$( (sudo cat "$config" 2>/dev/null || true) | jq -c 'if type == "object" then . else {} end' 2>/dev/null || echo '{}')
+        [ -n "$current" ] || current='{}'
+        echo "$current" | jq '. + {"registry-mirrors": ["https://mirror.gcr.io"]}' | sudo tee "$config" > /dev/null
+        sudo systemctl restart docker
+        docker info --format '{{json .RegistryConfig.Mirrors}}'

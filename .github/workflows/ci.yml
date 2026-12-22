@@ -1,0 +1,30 @@
+# Runs the pipeline, every check of the crate, on every push to main and
+# every pull request, and once a week, so that a change of a runner's
+# system shows even in a quiet week. A release runs the same pipeline on
+# the tagged commit.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "37 2 * * 1"
+  # Run by hand from the Actions tab, on any branch.
+  workflow_dispatch:
+
+permissions:
+  contents: read # to check out the repository
+
+concurrency:
+  # A newer push to a pull request supersedes the run of the one before.
+  # Runs of a branch are never cancelled.
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  pipeline:
+    name: Pipeline
+    permissions:
+      contents: read # to check out the repository
+    uses: $/.github/workflows/pipeline.yml

@@ -1,0 +1,13 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Report a vulnerability
+    url: https://github.com/veiledproject/nethertun/security/advisories/new
+    about: >-
+      Privately, through GitHub's private vulnerability reporting. Don't
+      open an issue about a vulnerability: it would be known before it is
+      fixed. SECURITY.md says what counts as one.
+  - name: Read the guide
+    url: https://github.com/veiledproject/nethertun/blob/main/GUIDE.md
+    about: >-
+      How to do each thing the crate offers, with code, the most common
+      first.
