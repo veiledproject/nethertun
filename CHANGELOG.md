@@ -8,7 +8,7 @@ in a way that breaks code raises the minor version (0.1 to 0.2), and a
 patch release (0.1.0 to 0.1.1) breaks nothing. Raising the oldest
 supported Rust is not counted as breaking.
 
-## [0.1.3] - Unreleased
+## [0.1.3] - 2026-12-23
 
 One call undoes what a program set up, before it ends on a signal. Reading a
 busy tunnel on macOS takes a fifth of the time.
