@@ -1,19 +1,19 @@
-//! The resolvers of any interface, and those the system uses: what a
-//! program needs to send names where it chooses, such as through an
-//! interface it did not make, and to see where the system sends them now.
+//! Name servers of any interface, and those the system uses.
 //!
-//! The crate chooses nothing here: it sets the servers and domains the
-//! program describes, tagged with the program's tag, and reads them back.
-//! Settings on an interface the program did not make outlive it, so a run
-//! with the tag removes what a killed run left. On Windows a killed run's
-//! resolvers, those of an interface the crate made included, stay even
-//! when the machine starts again, and without a tag nothing removes them.
-//! An interface the crate made sets its own with
-//! [`crate::Config::with_resolvers`].
+//! [`set`] sends names where the program chooses, such as through an interface
+//! it did not make, and [`list`] says where the system sends them. An interface
+//! the crate made sets its own with [`crate::Config::with_resolvers`].
 //!
-//! On Android the system's resolvers are read through the app's
-//! `Context`: until the app has given its tunnel to [`crate::setup`],
-//! reading them fails with [`crate::ErrorKind::PermissionDenied`].
+//! - **The program chooses.** The crate sets the servers and domains the program
+//!   describes, and reads them back.
+//! - **Give a tag.** Settings on an interface the program did not make outlive
+//!   it, and a run with the tag removes what a killed run left.
+//! - **On Windows above all.** A killed run's resolvers, those of an interface
+//!   the crate made included, stay even when the machine starts again, and
+//!   without a tag nothing removes them.
+//! - **On Android**, reading them fails with
+//!   [`crate::ErrorKind::PermissionDenied`] until the app has given its tunnel to
+//!   [`crate::setup`], since the crate reads through the app's `Context`.
 
 use std::net::IpAddr;
 
@@ -42,12 +42,14 @@ use crate::sys;
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct SystemResolvers {
-    /// The interface the system asks them through: the one it ties them
-    /// to, as systemd-resolved ties a link's, Windows an adapter's and
-    /// Android a network's; or, where it ties them to none, as iOS,
-    /// `/etc/resolv.conf`, systemd-resolved's own and the rules of macOS and
-    /// Windows do, the interface its routes reach the first server
-    /// through. Empty only where no route reaches it.
+    /// The interface the system asks them through. Empty only where no route
+    /// reaches the first server.
+    ///
+    /// - **Where the system ties them to one**, that one: a link's in
+    ///   systemd-resolved, an adapter's on Windows, a network's on Android.
+    /// - **Where it ties them to none**, the interface its routes reach the first
+    ///   server through: on iOS, in `/etc/resolv.conf`, for systemd-resolved's
+    ///   own, and for the rules of macOS and Windows.
     pub interface: String,
     /// The interface's index, or 0 where no route reaches the first server.
     pub index: u32,
@@ -70,20 +72,24 @@ fn desktop(interface: u32) -> Result<()> {
 
 /// Sets the name servers the system asks through interface `interface`,
 /// tagged `tag`, in place of those the crate set there before.
-/// On macOS, change a packet tunnel's resolvers in its description.
-/// This call refuses the tunnel and a second set for the same names.
-/// On Windows an answer the system had kept from the servers before may
-/// still come for a moment.
+///
+/// - **On macOS**, change a packet tunnel's resolvers in its description. This
+///   call refuses the tunnel, and a second set for the same names.
+/// - **On Windows**, an answer the system had kept from the servers before may
+///   still come for a moment.
 ///
 /// # Errors
 ///
-/// Fails with [`crate::ErrorKind::InvalidInput`] where the resolvers are not
-/// valid; with [`crate::ErrorKind::Gone`] where there is no such interface;
-/// where the system refuses them or does not hold them afterwards, leaving
-/// the resolvers as they were; with [`crate::ErrorKind::Refused`] on macOS
-/// where another set holds the same names beside a packet tunnel's; and with [`crate::ErrorKind::Unsupported`] where
-/// [`crate::Capability::ChangeResolvers`], or for domains
-/// [`crate::Capability::ChangeDomainResolvers`], is not supported.
+/// Fails where the system refuses them or does not hold them afterwards,
+/// leaving the resolvers as they were, and with:
+///
+/// - [`crate::ErrorKind::InvalidInput`] where the resolvers are not valid;
+/// - [`crate::ErrorKind::Gone`] where there is no such interface;
+/// - [`crate::ErrorKind::Refused`] on macOS, where another set holds the same
+///   names beside a packet tunnel's;
+/// - [`crate::ErrorKind::Unsupported`] where
+///   [`crate::Capability::ChangeResolvers`], or for domains
+///   [`crate::Capability::ChangeDomainResolvers`], is not supported.
 ///
 /// # Examples
 ///
@@ -412,11 +418,15 @@ pub fn remove(interface: u32, tag: Option<Tag>) -> Result<()> {
 }
 
 /// Returns the name servers the system asks, each set with the interface
-/// it asks them through, the same on every system: systemd-resolved's
-/// links, or `/etc/resolv.conf` where it does not run, on Linux; the
-/// resolver configuration on macOS; each adapter's servers and the Name
-/// Resolution Policy Table's rules on Windows; each network's servers on
-/// Android; and the system's on iOS.
+/// it asks them through, the same on every system.
+///
+/// | System | Where they are read |
+/// |--------|---------------------|
+/// | Linux | systemd-resolved's links, or `/etc/resolv.conf` where it does not run |
+/// | macOS | The resolver configuration |
+/// | Windows | Each adapter's servers, and the Name Resolution Policy Table's rules |
+/// | Android | Each network's servers |
+/// | iOS | The system's servers |
 ///
 /// # Errors
 ///

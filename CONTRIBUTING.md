@@ -1,300 +1,528 @@
 # Contributing to Nethertun
 
-Nethertun gives Rust programs virtual network interfaces, TUN and TAP,
-with the same API on every system. This file explains how to build and test
-it, how the repository is laid out, and the rules every change follows.
+This guide says how to build and test the crate, where things are, and the
+rules every change follows.
 
-## Building
+- [Quick start](#quick-start)
+- [What to run after a change](#what-to-run-after-a-change)
+- [Commands](#commands)
+- [Running the tests on each platform](#running-the-tests-on-each-platform)
+- [How the tests work](#how-the-tests-work)
+- [Common tasks](#common-tasks)
+- [Documentation](#documentation)
+- [Layout](#layout)
+- [Rules](#rules)
+- [Commit messages](#commit-messages)
 
-The crate is developed with the Rust toolchain named in
-`rust-toolchain.toml`, which `rustup` installs automatically. It must also
-build with the `rust-version` in `Cargo.toml`, the oldest supported Rust.
+## Quick start
 
 ```sh
 cargo build
 cargo test
+cargo xtask targets   # once: the oldest supported Rust, and every target
+cargo xtask ci        # what every change must pass
 ```
 
-## Checks
+- `rustup` installs the toolchain named in `rust-toolchain.toml` by itself.
+- The crate must also build with `rust-version` in `Cargo.toml`, the oldest
+  supported Rust.
+- None of these change your machine's network, and the tests need none.
 
-`tests/suite.rs` runs the same scenarios for every system, which
-`tests/suite/scenarios.rs` holds as plain functions written against the
-public API alone:
+## What to run after a change
 
-- interfaces, packets and frames of both IP versions, and TAP in each
-  mode;
-- descriptions changed while running, and what the system holds read
-  back;
-- routes through any interface, their order by preference, scoped
-  routes, route MTUs and routes from router advertisements;
-- resolvers and their order, binding and protecting sockets, forwarding,
-  the watch, rules and handover;
-- cleanup after a killed run, the errors, and the README's table of
-  features by platform.
+| You changed | Run |
+|-------------|-----|
+| Anything | `cargo xtask ci` |
+| The Linux code, or an example | `cargo xtask linux` |
+| The Windows code | `cargo xtask mingw`, and [the tests on Windows](#windows) |
+| The macOS code | [The tests on macOS](#macos) |
+| The Android code | `cargo xtask android` |
+| The iOS code | `cargo xtask ios`, or `cargo xtask ios --build` without a device |
+| What a system supports | `cargo xtask table` |
 
-Each behaves the same on every system, or fails with `Unsupported`
-exactly where `nethertun::supported` says it does; the helper `told`
-holds every call that needs a capability to that. A scenario checks the
-effect on the system, such as where a packet comes out, not only the
-call's result. Where a system lacks something, emulate it in the crate
-where the system offers a way, before you make it a capability. A change
-to any system is ready when the suite passes on each of them, by the
-commands below. The files `tests/linux.rs`, `tests/macos.rs` and
-`tests/windows.rs` keep only what cannot be said the same way
-everywhere.
-
-The README's table of features by platform has one row for each capability
-and no other. What works on every system comes first, starting with the
-core that every user expects, in plain words. What some system lacks goes
-in the last part, so that no reader takes a special case for a missing
-basic. It gives what `supported` answers on each system, and a
-note where the crate emulates, a condition applies or a system cannot.
-The scenario
-`the_readme_table_tells_what_is_supported` fails where the table and
-`supported` disagree, so a change of what a system supports changes the
-table in the same commit. The table is written by `cargo xtask table`
-from the rows and notes in `xtask/src/table.rs`, which numbers each note
-by its first use: change them there, never the table by hand, and
-`cargo xtask ci` fails where the README's table is not the one written
-there. A note that starts "Where " makes its cell conditional; the suite
-knows each such condition from its own fixture, in `condition()` in
-`tests/suite/scenarios.rs`, which a new condition needs.
-
-On Android and iOS a tunnel exists only inside a VPN app, so there the
-scenarios run in such an app: it hands them its tunnel with
-`hand_over`, and calls each of `ALL`, which the test
-`every_scenario_runs_on_the_phones` holds to every scenario this suite
-runs. Outside one, the tests built for a phone run on it, an emulator or
-a simulator with only the scenarios that need no interface. The Android
-app is in `tests/android`, and `cargo xtask android` builds and runs it.
-The iOS app is in `tests/ios`, and `cargo xtask ios` builds it and runs it
-on a device, which needs a team of the Apple Developer Program to sign it:
-the simulator runs no packet tunnel, only the tests that need no
-interface. `tests/tunnel.rs` runs the same scenarios on macOS with a
-stand-in for the system's provider, through the code macOS and iOS share
-for a packet tunnel, so that the pipeline covers it without a device. The
-stand-in does not show what only the system does, such as keeping the
-provider's own sockets out of the tunnel: what a run on a device finds in
-the crate gets a test there or in the unit tests.
-`tests/suite/host.rs` runs the scenarios in all three. A scenario that
-can test nothing, or only part of what it names, where it runs, such as
-one that needs two interfaces in an app that holds one tunnel, says so
-with `skip()` or `skip_part()`, and the app reports it as skipped, or
-as passed in part with each part it left untested, rather than passed.
-
-A contributor runs `cargo xtask ci`, `cargo xtask linux` and
-`cargo xtask mingw` where Docker is there, and `cargo xtask android`
-where an Android device or emulator is. The rest needs a machine whose
-network may change: the suite as root on macOS and as an administrator on
-Windows, each in a virtual machine kept for it. A pull request runs all
-of them on GitHub's runners, and the iOS simulator's part too, by
+Run what your machine can: `ci` everywhere, `linux` and `mingw` with
+Docker, and `android` with a device or an emulator. A pull request runs the
+rest on GitHub's runners, but for a run on an iPhone, by
 `.github/workflows/pipeline.yml`.
+
+A change to any system is ready when the suite passes on every one.
+
+## Commands
 
 | Command | What it does | Needs |
 |---------|--------------|-------|
-| `cargo xtask ci` | Checks the formatting; runs clippy with every warning denied, for this system and for each other system's target; runs the tests; builds the documentation with its warnings denied, for each of those targets as docs.rs does; checks that the README's table is the one `cargo xtask table` writes; checks the formatting of the libraries of the phones' apps, in `tests/android` and `tests/ios`, and lints them; and builds the crate with the oldest supported Rust, for each target. It fails where a target is not installed; `cargo xtask ci --host` checks this system alone. A change is ready when the full form passes. | The oldest supported Rust and the targets, which `cargo xtask targets` installs |
-| `cargo xtask targets` | Installs the oldest supported Rust, and the targets `cargo xtask ci` checks for it and for the current one. | `rustup` |
-| `sudo NETHERTUN_ROOT=1 cargo test --lib --test macos --test suite --test tunnel -- --include-ignored --test-threads=1` | On macOS, the unit tests, the tests in `tests/macos.rs`, the suite, and the suite again in a stand-in packet tunnel, as root. They change the machine: run them in a virtual machine kept for them. | macOS, root |
-| `cargo xtask mingw` | Builds and links the tests for Windows with MinGW-w64 in a container, so that every function taken from the system's libraries is found. Run it after any change to the Windows code. | Docker |
-| `$env:NETHERTUN_ROOT=1; cargo test --lib --test windows --test suite -- --include-ignored --test-threads=1` | On Windows, in PowerShell as an administrator, with `wintun.dll` beside each test, the unit tests, the tests in `tests/windows.rs` and the suite. The test of `install_tap_driver` installs `tap-windows6` from the `.inf` named by `NETHERTUN_TAP_INF`, which the native TAP tests then use; the test of `Setup::with_wintun` takes the `wintun.dll` named by `NETHERTUN_WINTUN`. The checks use Wintun 0.14.1, from wintun.net, and `tap-windows6` 9.27.0, from OpenVPN's releases of it on GitHub, with the DLL built for the program and the drivers built for Windows. For an x64 build on Windows on Arm, use the x64 DLL, keep the ARM64 Wintun driver installed and leave `NETHERTUN_TAP_INF` unset. The suite checks that automatic TAP is emulated and native TAP is refused. Run the tests together under x64 emulation. The embedded DLL test starts a child immediately after the parent closes an adapter, even when run alone with `--exact`. See the README on Wintun cleanup. Test native TAP and driver installation in a native build. | Windows |
-| `cargo xtask linux` | Runs clippy and every test on Linux in a container that may make interfaces and has no network, the suite and the tests in `tests/linux.rs` included, and every example; then the suite's resolver scenarios, the resolver, network namespace and service tests of `tests/linux.rs` and the test of the README's table again in a container whose first process is systemd, with systemd-resolved. Run it after any change to the Linux code or an example. The build stays in the Docker volume `nethertun-linux-target`, or the one `NETHERTUN_LINUX_VOLUME` names, so that two checkouts can run at once. | Docker |
-| `cargo xtask android` | On the Android device or emulator `adb` reaches, or the one `ANDROID_SERIAL` names, runs the unit tests and the suite as `adb`'s shell user, then builds the VPN app of `tests/android` with the SDK's own tools, installs it, runs the whole suite in it with the tunnel the system makes for it, prints each scenario's result, and runs the checks of a change of network, of sleep and, on an emulator, of a tunnel the system takes away in it. For those it switches the device's networks over `adb`, and it ends with airplane mode off, Wi-Fi on and the device awake; then it uninstalls the app. The runner takes one device at its start and names it in every command. Each run carries a name of its own, and only that run's lines in the system's log count: it passes where every line is one the app writes, every scenario of `tests/suite.rs` starts once and has one result after its start, none failed and at least one passed whole, and it prints how many passed, passed in part and were skipped. An emulator takes the VPN consent over `adb`. A device is taken only where `ANDROID_SERIAL` names it, and its user accepts the app's request on it. Run it after any change to the Android code. | The Android SDK in `ANDROID_HOME` with its platform tools, build tools, a platform and an NDK (`ANDROID_NDK_HOME`, or the newest in the SDK); Java 17; `zip`; the target of the device's ABI (`aarch64-linux-android` or `x86_64-linux-android`) |
-| `cargo xtask ios` | On the iPhone or iPad whose UDID `NETHERTUN_IOS_DEVICE` holds, runs the whole suite in the VPN app of `tests/ios`, signed for the team `NETHERTUN_IOS_TEAM` names, and uninstalls it. The run passes as Android's does. `cargo xtask ios --build` builds the app unsigned and runs nothing. `--network` runs in its place the checks of a change of network and of sleep, which ask you to act on the device. `tests/ios/README.md` says how to set up the device. Run it after any change to the iOS code, or the build alone where you have no device. | macOS with Xcode; the target `aarch64-apple-ios`; for a run, a device in Developer Mode and an Apple developer team |
-| `cargo xtask table` | Writes the README's table of features by platform from `xtask/src/table.rs`. | |
-| `cargo xtask rehearse` | Packages the crate as crates.io would take it, unpacks it outside the repository, runs the package's unit tests and builds its documentation there, and builds a small program that depends on it. Run it before a release, on a clean tree. | |
-| `cargo xtask gate <tag>` | Refuses a release unless the tag is `v` and the version, the changelog's entry for it is dated, and the package omits `publish` or sets it to `true`. | |
-| `cargo xtask notes` | Prints the changelog's entry for the version, the release's notes. | |
+| `cargo xtask ci` | Formatting, clippy, tests, documentation and the oldest Rust, for every target | The targets |
+| `cargo xtask ci --host` | The same for this system alone | The oldest Rust |
+| `cargo xtask targets` | Installs the oldest Rust and the targets | `rustup` |
+| `cargo xtask linux` | Clippy, every test and every example on Linux, in containers | Docker |
+| `cargo xtask mingw` | Builds and links the Windows tests with MinGW-w64 | Docker |
+| `cargo xtask android` | The suite on an Android device or emulator | [The Android SDK](#android) |
+| `cargo xtask ios` | The suite on an iPhone or iPad | [Xcode and a device](#ios) |
+| `cargo xtask table` | Writes the README's table of features by platform | |
+| `cargo xtask rehearse` | Tests, documents and uses the package as crates.io would take it | A clean tree |
+| `cargo xtask gate <tag>` | Refuses a release that is not ready | |
+| `cargo xtask notes` | Prints the release notes, the changelog's entry for the version | |
 
-The macOS and Windows unit tests of address cleanup start a child
-process with `NETHERTUN_ADDRESS_CHILD` set to the test interface's
-index and a tag. Leave it unset when running the tests.
+What `cargo xtask ci` checks:
 
-The parsers of what the system gives and of the crate's own files have
-tests that cut their input at every length, and randomised tests: those
-of the kernel's answers and of packets, in `netlink.rs` (with the
-promotion record), `rtsock.rs`, `fdpass.rs` (a received control
-message), `emulate.rs`, `clamp.rs` and `advert.rs` (behind IPv6
-extension headers too, and the routes taken and put back), and
-`device.rs` (what a device writes and a relay reads); of the crate's own files and records, in `resolvconf.rs` (the list
-and the record of each write), `resolved.rs` (which process holds a
-link, with what the link held before it and what it set), the Linux
-`mod.rs` (the forwarding and process records), the macOS `mod.rs` (the
-record of what a run changed of the system's routes), the Unix
-`ledger.rs`, `peers.rs`, and the Windows `ledger.rs` and `mod.rs` (the
-scoped routes each process publishes); of the resolver rules in
-Windows' registry, in `nrpt.rs`, and its list of adapters, in `iphlp.rs`;
-and of system programs' output, in the macOS `resolver.rs` (its listing of the
-configuration store). The message beside a handed device, in
-`handover.rs`, and the addresses the iOS resolver library writes, in
-`ios/resolv.rs`, have tests that cut them at every length and change
-each byte or length that decides how they are read. The randomised
-tests take the generator in `src/fuzz.rs`
-and run 20,000 rounds each by default; set `NETHERTUN_FUZZ_ROUNDS` for
-more, such as
-`NETHERTUN_FUZZ_ROUNDS=5000000 cargo test --lib --release` before a
-release.
+- the formatting, and that of the test apps' libraries in `tests/android`
+  and `tests/ios`;
+- clippy on the crate and those libraries, with every warning denied;
+- the tests on this system;
+- the documentation of each target, as docs.rs builds it, with its warnings
+  denied;
+- that the README's table is the one `cargo xtask table` writes;
+- a build with the oldest supported Rust, for each target.
 
-A capability is one thing a program can do, named from the program's
-side and not from how the crate does it: a verb and what it acts on,
-`Read…` for what the system holds, `Change…` for any interface or the
-system, and another verb for the program's own interface. In the table,
-say it in the words a user would search for, such as "DNS servers". Where a system
-could support one part of it and not another, such as reading and
-changing, make each part a capability. One that every system supports is
-listed as well.
+It fails where a target is not installed. The targets are listed in
+`xtask/src/main.rs`: one for each system the crate serves, and FreeBSD. The
+crate does not serve FreeBSD, but every type and function still builds
+there and fails with `Unsupported`.
 
-To add a capability: add it to `Capability` and to `Capability::ALL`,
-which a test in `src/lib.rs` holds to the enum; answer it in each
-system's `supported`; give it its row in `xtask/src/table.rs` and run
-`cargo xtask table`; and add it to `CAPABILITIES` in
-`tests/suite/scenarios.rs`. Give it a test of its own as well: a
-function in `tests/suite/capabilities.rs` that does what the capability
-names and looks for the effect in the system, or checks the refusal where
-the system lacks it, listed in `ALL` and in `capability_tests!` of
-`tests/suite.rs` as `capability_` and its name.
-`every_capability_has_a_test` fails without one. To add a scenario: write it as a function in
-`tests/suite/scenarios.rs`, add it to `ALL` there, and add its test in
-`tests/suite.rs`, `#[ignore]`d where it changes the machine.
+What `cargo xtask gate` asks for: a tag that is `v` and the version, a dated
+entry in the changelog, and a package that omits `publish` or sets it to
+`true`.
 
-The targets `cargo xtask ci` lints are listed in `xtask/src/main.rs`, one
-for each system the crate serves and FreeBSD, which it does not serve,
-where every type and function still builds and fails with `Unsupported`;
-add them with `cargo xtask targets`.
+## Running the tests on each platform
 
-## Examples
+> **Use a virtual machine for macOS and Windows.** With `NETHERTUN_ROOT`
+> set, the tests change the machine's interfaces, routes and DNS servers.
 
-`examples/` holds one short program for each major use: what a system
-supports, a TUN and a TAP interface, a full and a split tunnel, a
-failover, a change while running, routes through the uplink, a router,
-following the uplink, a handover, and an async task. They use the public
-interface alone, so they build for every system, and `cargo xtask ci`
-lints them for each target. `cargo xtask linux` runs them in its
-container, as `xtask/linux/examples.sh` describes. It checks that the
-full tunnel restores the default routes and resolver file, and that
-the handover engine reads a packet and both processes exit successfully.
-Keep each one short
-enough to read at a glance, with a first comment that says what it shows
-and how to run it, and add one, and its line in the README, for a new
-major feature.
+### Linux
 
-`GUIDE.md` walks through each use with code, the most common first, and
-is the crate's `guide` module on docs.rs, so its code runs as documentation
-tests. Write each snippet as a whole program, with no hidden lines, since
-the file is read on its own too, and give it plain code names rather than
-intra-doc links, which would not resolve there. A new major feature gets a
-section, beside its example.
+```sh
+cargo xtask linux
+```
+
+It needs no more than Docker, and runs in two containers without a network:
+
+1. One that may make interfaces runs clippy, every test and every example.
+2. One whose first process is systemd, with systemd-resolved, runs the tests
+   of resolvers, network namespaces, services and the README's table again.
+
+The build stays in the Docker volume `nethertun-linux-target`. To run two
+checkouts at once, give each a volume of its own with
+`NETHERTUN_LINUX_VOLUME`.
+
+### macOS
+
+```sh
+sudo NETHERTUN_ROOT=1 cargo test --lib --test macos --test suite --test tunnel -- --include-ignored --test-threads=1
+```
+
+This runs the unit tests, the tests that only macOS has, and the suite
+twice: on real interfaces, and in a stand-in for a packet tunnel.
+
+### Windows
+
+In PowerShell, as an administrator:
+
+```powershell
+$env:NETHERTUN_ROOT=1; cargo test --lib --test windows --test suite -- --include-ignored --test-threads=1
+```
+
+The tests need two drivers. The checks use these versions, each built for
+Windows itself, with the DLL built for the program:
+
+| Driver | From | How the tests find it |
+|--------|------|-----------------------|
+| Wintun 0.14.1 | wintun.net | `wintun.dll` beside each test, and in `NETHERTUN_WINTUN` for the test of `Setup::with_wintun` |
+| `tap-windows6` 9.27.0 | OpenVPN's releases of it on GitHub | The `.inf` in `NETHERTUN_TAP_INF`, which the test of `install_tap_driver` installs |
+
+For an x64 build on Windows on Arm:
+
+- Use the x64 DLL, keep the ARM64 Wintun driver installed, and leave
+  `NETHERTUN_TAP_INF` unset.
+- The suite then checks that automatic TAP is emulated and native TAP is
+  refused. Test native TAP and the driver's installation in a native build.
+- Run the tests together. The test of the embedded DLL starts a child right
+  after its parent closes an adapter, even when run alone with `--exact`:
+  the [reference](REFERENCE.md#x64-emulation-on-arm) says why that matters.
+
+### Android
+
+```sh
+cargo xtask android
+```
+
+It runs the unit tests and the suite as `adb`'s shell user, then the whole
+suite in the VPN app of `tests/android`, and last the checks of a change of
+network, of sleep and, on an emulator, of a tunnel the system takes away.
+
+You need:
+
+- the Android SDK in `ANDROID_HOME`, with its platform tools, build tools, a
+  platform and an NDK: `ANDROID_NDK_HOME`, or the newest in the SDK;
+- Java 17 and `zip`;
+- the Rust target of the device: `aarch64-linux-android` or
+  `x86_64-linux-android`.
+
+Which device it takes:
+
+- **An emulator** that `adb` reaches. It takes the VPN's consent over `adb`.
+- **A real device** only where `ANDROID_SERIAL` names it. Accept the app's
+  request on its screen.
+
+It switches the device's networks, and ends with airplane mode off, Wi-Fi on,
+the device awake and the app uninstalled.
+
+### iOS
+
+```sh
+NETHERTUN_IOS_DEVICE=<udid> NETHERTUN_IOS_TEAM=<team> cargo xtask ios
+```
+
+| Option | What it does |
+|--------|--------------|
+| none | Runs the whole suite in the VPN app of `tests/ios`, then uninstalls it |
+| `--build` | Builds the app unsigned, and runs nothing |
+| `--network` | Runs the checks of a change of network and of sleep instead, which ask you to act on the device |
+
+You need macOS with Xcode and the target `aarch64-apple-ios`. A run also
+needs a device in Developer Mode and a team of the Apple Developer Program:
+[`tests/ios/README.md`](tests/ios/README.md) says how to set them up.
+
+The simulator runs no packet tunnel, so only the tests that need no
+interface run there.
+
+## How the tests work
+
+One suite, `tests/suite.rs`, runs the same scenarios on every system. They
+are plain functions in `tests/suite/scenarios.rs`, written against the
+public API alone, and cover:
+
+- interfaces, packets and frames of both IP versions, and TAP in each mode;
+- descriptions changed while running, and what the system holds read back;
+- routes: through any interface, their order, scope and MTU, and those from
+  router advertisements;
+- resolvers and their order, sockets, forwarding, the watch, rules and
+  handover;
+- cleanup after a killed run, the errors, and the README's table.
+
+What holds for every scenario:
+
+- **The same everywhere, or `Unsupported`.** It behaves the same on every
+  system, or fails with `Unsupported` exactly where `nethertun::supported`
+  says so. The helper `told` holds every call to that.
+- **The effect, not the result.** It checks what the system does, such as
+  where a packet comes out, not only what the call returns.
+- **No silent gaps.** Where it can test nothing, or only a part, it says so
+  with `skip()` or `skip_part()`, and is reported that way rather than as
+  passed.
+
+Beside the scenarios, `tests/suite/` holds `capabilities.rs`, with one test
+for each capability, and `network.rs`, with the phones' checks of a change of
+network and of sleep.
+
+`tests/linux.rs`, `tests/macos.rs` and `tests/windows.rs` keep only what
+cannot be said the same way everywhere.
+
+### On phones
+
+A tunnel exists only inside a VPN app there, so an app runs the scenarios.
+It hands them its tunnel with `hand_over`, and calls each one in `ALL`. The
+test `every_scenario_runs_on_the_phones` fails where `ALL` lacks one.
+
+Outside the app, on a device, an emulator or a simulator, the tests run only
+the scenarios that need no interface.
+
+A run passes where every scenario starts once and has one result, none
+failed and at least one passed whole. Each run has a name of its own, and
+only its own lines count.
+
+### A packet tunnel without a phone
+
+`tests/tunnel.rs` runs the suite on macOS with a stand-in for the system's
+provider, through the code that macOS and iOS share. The stand-in does not
+show what only the system does, such as keeping the provider's own sockets
+out of the tunnel. When a run on a device finds a fault in the crate, add a
+test there or in the unit tests.
+
+`tests/suite/host.rs` runs the scenarios in all three: both phones' apps and
+this stand-in.
+
+### Malformed input
+
+Every parser has tests that cut its input at every length. The parsers of
+these also have randomised tests, with the generator in `src/fuzz.rs`:
+
+| Input | Where |
+|-------|-------|
+| The kernel's answers | `netlink.rs`, with the promotion record, `rtsock.rs`, and `fdpass.rs` for a received control message |
+| Packets and frames | `emulate.rs`, `clamp.rs`, `advert.rs`, behind IPv6 extension headers too and with the routes taken and put back, and `device.rs` for what a device writes and a relay reads |
+| `/etc/resolv.conf` and its record | `resolvconf.rs` |
+| Records of runs and processes | `resolved.rs`, `ledger.rs` on Unix and on Windows, `peers.rs`, and `mod.rs` of Linux, macOS and Windows |
+| Windows' resolver rules and adapters | `nrpt.rs`, `iphlp.rs` |
+| The output of system programs | The macOS `resolver.rs` |
+
+The message beside a handed device, in `handover.rs`, and the addresses the
+iOS resolver library writes, in `ios/resolv.rs`, have tests that cut them at
+every length and change each byte that decides how they are read.
+
+Each randomised test runs 20,000 rounds. Before a release, run more:
+
+```sh
+NETHERTUN_FUZZ_ROUNDS=5000000 cargo test --lib --release
+```
+
+### Variables the tests set themselves
+
+Leave `NETHERTUN_ADDRESS_CHILD` unset. The macOS and Windows unit tests of
+address cleanup set it for a child process they start.
+
+## Common tasks
+
+### Add a scenario
+
+1. Write it as a function in `tests/suite/scenarios.rs`, and add it to `ALL`
+   there.
+2. Add its test in `tests/suite.rs`, `#[ignore]`d where it changes the
+   machine.
+
+### Add a capability
+
+A capability is one thing a program can do. Name it from the program's side,
+not from how the crate does it: `Read…` for what the system holds,
+`Change…` for any interface or the system, and another verb for the
+program's own interface. Where a system could support one part and not
+another, such as reading and changing, make each part a capability. List
+those that every system supports too.
+
+First see whether the crate can emulate what a system lacks. Then:
+
+1. Add it to `Capability` and `Capability::ALL`, which a test in
+   `src/lib.rs` compares.
+2. Answer it in each system's `supported`.
+3. Give it a row in `xtask/src/table.rs`, and run `cargo xtask table`.
+4. Add it to `CAPABILITIES` in `tests/suite/scenarios.rs`.
+5. Write its own test in `tests/suite/capabilities.rs`: do what it names and
+   look for the effect in the system, or check the refusal where the system
+   lacks it. List it in `ALL` there, and in `capability_tests!` of
+   `tests/suite.rs` as `capability_` and its name.
+   `every_capability_has_a_test` fails without one.
+
+### Change the table of features by platform
+
+Change the rows and notes in `xtask/src/table.rs` and run
+`cargo xtask table`. Never edit the table by hand: `cargo xtask ci` fails
+where the README's differs.
+
+- **One row for each capability**, in the words a user would search for,
+  such as "DNS servers".
+- **The core first.** What works on every system comes first, and what some
+  system lacks goes in the last part, so that no reader takes a special
+  case for a missing basic.
+- **A note** where the crate emulates, where a condition applies, or where a
+  system cannot. The command numbers each by its first use.
+- **A note that starts "Where "** makes its cell conditional. Add the
+  condition to `condition()` in `tests/suite/scenarios.rs`.
+- **In the same commit** as the change to `supported`:
+  `the_readme_table_tells_what_is_supported` fails where the two disagree.
+
+### Add a major feature
+
+Give it an example with its line in the README, and a section in the guide.
+
+## Documentation
+
+| Document | For | What goes there |
+|----------|-----|-----------------|
+| `README.md` | Someone who looks at the crate for the first time | One-line points and small tables |
+| `GUIDE.md` | Someone who writes a program with it | Each use with code, the most common first |
+| `REFERENCE.md` | Someone who needs the details | Every condition, exception and limit, by subject |
+| Item documentation | Someone who calls the function | What it does, what to watch for, and its errors |
+
+- **Make it easy to scan.** Keep paragraphs to about three sentences. Put
+  conditions, systems and errors in a list with a bold lead on each point,
+  or in a table.
+- **What the reader needs first comes first.** Say what to do before how the
+  crate does it, and put rare cases last.
+- **Look at it rendered** before you commit: `cargo doc --open`.
+- **The guide and the reference are pages on docs.rs too**, the modules
+  `guide` and `reference`. Link from them with whole addresses, and use
+  plain code names rather than intra-doc links.
+- **The guide's snippets are whole programs**, with no hidden lines, since
+  the file is read on its own too. They run as documentation tests.
+
+Each program in `examples/` shows one major use:
+
+- It is short enough to read at a glance.
+- It starts with a comment that says what it shows and how to run it.
+- It uses the public API alone, so that it builds for every system.
+
+`cargo xtask linux` runs them all, as `xtask/linux/examples.sh` describes. It
+checks that the full tunnel puts the default routes and the resolver file
+back, and that the handover's engine reads a packet and both processes end
+well.
 
 ## Layout
 
 | Path | What it holds |
 |------|---------------|
-| `src/lib.rs` | The crate's root: its capabilities and their check, and the README's code as documentation tests |
-| `src/config.rs` | The description of an interface: `Config`, `Prefix`, `Route`, `Tag` |
-| `src/iface.rs` | What every system shares: making an interface from its description, changing it, and checking what the system holds |
-| `src/tun.rs`, `src/tap.rs`, `src/handle.rs`, `src/device.rs` | The public types, the methods they share, written once in `handle.rs`, and their device |
-| `src/emulate.rs` | A TAP interface over TUN: the system's side of an Ethernet link, with ARP and neighbour discovery |
-| `src/error.rs` | The crate's errors, the same on every system |
-| `src/route.rs`, `src/rule.rs` | Routes of any interface, the system's routes, default routes and their watch, and Linux's routing rules |
-| `src/system.rs` | The system's interfaces and addresses, forwarding, and binding a socket to an interface |
-| `src/state.rs` | What the crate keeps for the process in one record: each interface it made, with its emulator where it emulates a TAP interface, and the program's routes, resolver sets, addresses and routes taken from advertisements, with the one place where an interface's index changes or goes |
-| `src/notify.rs` | The thread that wakes an async task waiting on a device or a watch |
-| `src/prefer.rs` | The routes the crate added, with their preferences, and the order the system takes routes to one destination in |
-| `src/reserve.rs` | Routes in reserve in a tunnel the system hands an app, held out of it while the system has its own |
-| `src/order.rs` | The order the system asks the program's resolvers for the same names in |
-| `src/clamp.rs` | Route MTUs the crate holds to on its own interfaces, where the system does not |
-| `src/advert.rs` | Routes alone from the router advertisements the program writes |
-| `src/fuzz.rs` | The generator of the randomised tests, which mutates valid inputs into malformed ones |
-| `src/resolver.rs` | Resolvers of any interface, and those the system uses |
-| `src/handover.rs` | Handing a device to another process: `Handover`, the message beside a device, and the relay every system shares; each system's half is in `src/sys/` |
-| `src/setup.rs` | `Setup` and `setup`: what a program gives the crate for its system once, at its start |
-| `src/tunnel.rs` | `SystemTunnel`: the tunnel Android and Apple's systems hand a VPN app |
-| `src/sys/` | Each system's side, behind one internal API: `linux/` (netlink, the process's network namespace, systemd-resolved and `/etc/resolv.conf`; `android.rs` and `android/`, JNI for `VpnService`, the system's networks and their watch), `apple/` (the routing socket, the utun, and a packet tunnel's settings through the Objective-C runtime, for both Apple systems), `macos/` (`feth` pairs and the resolvers), `ios/`, `windows/` (Wintun, `tap-windows6`, the IP Helper API and the Name Resolution Policy Table). Shared by several: `handed.rs`, a handed tunnel's settings; `ledger.rs`, what a tagged run left; `peers.rs`, the routes each process holds, so that two programs keep one order on macOS and Windows; `bind.rs`, binding a socket; `handover.rs` and `fdpass.rs`, the handover's Unix socket and passing a descriptor over it, with `windows/handover.rs` for the named pipe and `nohandover.rs` for the systems without one; `poll.rs`, the phones' watch; `wait.rs` and `waker.rs`, waiting on a device and draining a watch, with `nowaker.rs` for Windows; `notify.rs`, waiting on many devices and watches at once for `src/notify.rs`; `command.rs`, running a system program; and `unsupported.rs`, which stands in for any other system |
-| `tests/suite.rs`, `tests/suite/` | The same tests on every system, against the public API, which a phone's VPN app also runs: `scenarios.rs`, the scenarios; `capabilities.rs`, one test for each capability; `host.rs`, which runs them on each kind of host; and `network.rs`, the phones' checks of a change of network and of sleep |
-| `tests/android/`, `tests/ios/` | The VPN apps that run the suite on Android and iOS, which `cargo xtask android` and `cargo xtask ios` build |
-| `tests/linux.rs` | What only Linux has: its `ip` output, kernel settings, rules and default routes |
-| `tests/macos.rs` | What only macOS has: its routing table, scoped routes and `feth` pairs |
-| `tests/tunnel.rs` | The suite on macOS in a packet tunnel, with a stand-in for the system's provider |
-| `tests/windows.rs` | What only Windows has: the drivers' install and the library a program carries |
-| `GUIDE.md` | The guide to each use, which is also the `guide` module's documentation |
-| `REFERENCE.md` | What the crate does on each system in detail, its conditions and limitations. The README keeps to what a reader needs first and links here |
-| `skills/nethertun/SKILL.md` | The skill for the users' coding agents: the mistakes that compile and still harm a machine's network, and a tunnel client without them. The documentation tests compile its code, and a test in `xtask/src/skill.rs` checks its form and links. Change it with the API it shows |
+| `src/` | The crate: the public types, and what every system shares |
+| `src/sys/` | Each system's side, behind one internal API |
+| `tests/suite.rs`, `tests/suite/` | The tests that run on every system |
+| `tests/linux.rs`, `tests/macos.rs`, `tests/windows.rs` | What only that system has |
+| `tests/tunnel.rs` | The suite on macOS in a stand-in packet tunnel |
+| `tests/android/`, `tests/ios/` | The VPN apps that run the suite on phones |
 | `examples/` | Short programs for each major use |
-| `xtask/` | The checks, with the containers' images in `xtask/linux/`, `xtask/systemd/` and `xtask/mingw/`, the examples' run in `xtask/linux/examples.sh`, the README's table in `xtask/src/table.rs`, the release's rehearsal, gate and notes in `xtask/src/release.rs`, the phones' runs in `xtask/src/android.rs` and `xtask/src/ios.rs`, whose lines `xtask/src/records.rs` checks, and the check of the skill in `xtask/src/skill.rs` |
-| `.github/workflows/` | `pipeline.yml`, every check on GitHub's runners, on each system; `ci.yml`, which runs it for `main`, pull requests and once a week; and `release.yml`, which runs it for a version tag, publishes the crate, makes the GitHub release and has the website rebuilt |
+| `skills/nethertun/SKILL.md` | The skill for the users' coding agents. Change it with the API it shows: the documentation tests compile its code |
+| `xtask/` | The commands above, and the containers' images |
+| `.github/workflows/` | `pipeline.yml` holds every check. `ci.yml` runs it for `main`, pull requests and once a week, and `release.yml` for a version tag before it publishes |
+
+### In `src/`
+
+| File | What it holds |
+|------|---------------|
+| `lib.rs` | The front page, the capabilities and `supported` |
+| `config.rs` | The description of an interface: `Config`, `Prefix`, `Route`, `Resolvers`, `Tag` |
+| `tun.rs`, `tap.rs`, `device.rs` | The interfaces and the device they read and write |
+| `handle.rs` | The methods `Tun` and `Tap` share, written once |
+| `iface.rs` | Making an interface from its description, changing it, and checking what the system holds |
+| `route.rs`, `rule.rs` | Routes of any interface, default routes and their watch, and Linux's routing rules |
+| `resolver.rs` | Resolvers of any interface, and those the system uses |
+| `system.rs` | Interfaces, addresses, forwarding, and binding a socket |
+| `handover.rs` | Handing a device to another process, and the relay |
+| `setup.rs`, `tunnel.rs` | What a program gives the crate for its system, and a phone's tunnel |
+| `error.rs` | The errors, the same on every system |
+| `state.rs` | The process's one record of its interfaces, routes, resolvers and addresses |
+| `prefer.rs`, `order.rs` | The order of routes to one destination, and of resolvers for the same names |
+| `reserve.rs` | Routes in reserve in a phone's tunnel |
+| `clamp.rs` | Route MTUs, where the system does not hold to them |
+| `advert.rs` | Routes alone from router advertisements |
+| `emulate.rs` | A TAP interface over TUN |
+| `notify.rs` | The thread that wakes async tasks |
+| `fuzz.rs` | The generator of the randomised tests |
+
+### In `src/sys/`
+
+| Path | What it holds |
+|------|---------------|
+| `linux/` | Netlink, network namespaces, systemd-resolved and `/etc/resolv.conf` |
+| `linux/android.rs`, `linux/android/` | JNI for `VpnService`, the system's networks and their watch |
+| `apple/` | What macOS and iOS share: the routing socket, the utun, and a packet tunnel's settings through the Objective-C runtime |
+| `macos/`, `ios/` | `feth` pairs and resolvers on macOS, and what only iOS has |
+| `windows/` | Wintun, `tap-windows6`, the IP Helper API and the Name Resolution Policy Table |
+| `unsupported.rs` | Any other system |
+
+Several systems share these:
+
+| File | What it holds |
+|------|---------------|
+| `handed.rs` | The settings of a tunnel the system handed over |
+| `ledger.rs` | What a tagged run left |
+| `peers.rs` | The routes each process holds, so that programs keep one order on macOS and Windows |
+| `bind.rs` | Binding a socket |
+| `handover.rs`, `fdpass.rs` | The handover's Unix socket, and passing a descriptor over it. `windows/handover.rs` has the named pipe, and `nohandover.rs` serves the systems without one |
+| `wait.rs`, `waker.rs`, `poll.rs` | Waiting on a device, draining a watch, and the phones' watch. `nowaker.rs` is for Windows |
+| `notify.rs` | Waiting on many devices and watches at once |
+| `command.rs` | Running a system program |
+
+### In `xtask/`
+
+| Path | What it holds |
+|------|---------------|
+| `src/main.rs` | The commands and the targets |
+| `src/table.rs` | The README's table |
+| `src/release.rs` | The rehearsal, the gate and the notes |
+| `src/android.rs`, `src/ios.rs`, `src/records.rs` | The runs on phones, and the check of the lines they print |
+| `src/skill.rs` | The check of the skill's form and links |
+| `linux/`, `systemd/`, `mingw/` | The containers' images, and the examples' run in `linux/examples.sh` |
 
 ## Rules
 
-- **The same API on every system.** Every public type and function
-  exists on every system. What a system lacks, the crate builds where
-  the system offers a way; what a system cannot do at all fails with
-  `ErrorKind::Unsupported`, and `supported` reports it. A wrong argument
-  fails with `ErrorKind::InvalidInput` before the system is asked. A
-  program needs no `cfg` for Nethertun: what a system needs that the
-  program carries goes through `setup`, which takes each part where it
-  applies and ignores it elsewhere, and every call that has nothing to do
-  on a system, such as `install_tap_driver` where no driver is needed,
-  does nothing there. The one exception is a device's descriptor for an
-  async runtime, there on the systems that have one.
-- **Only the kernel.** The crate opens only sockets that reach the
-  kernel, such as netlink on Linux, never one that reaches a network, and
-  takes no third-party crate for its calls to the system.
-- **`unsafe` by hand, and small.** Every `unsafe` block holds one unsafe
-  operation and says in a `SAFETY` comment why it is sound; the lints
+### The same on every system
+
+- **One API.** Every public type and function exists on every system. What a
+  system lacks, the crate builds where the system offers a way.
+- **One effect.** An action has the same effect on the device's networking:
+  the same routes in the same order, the same resolvers asked, the same
+  packets let through. The API may be designed for all systems at once, and
+  need not follow any one of them.
+- **`Unsupported` where a system cannot**, and `supported` reports it.
+- **`InvalidInput` for a wrong argument**, before the system is asked.
+- **No `cfg` in the user's program.** What a program carries for its system
+  goes through `setup`, which ignores what does not apply. A call with
+  nothing to do on a system, such as `install_tap_driver` where no driver is
+  needed, does nothing there. The one exception is a device's descriptor
+  for an async runtime.
+
+### It decides nothing
+
+The crate changes only what the program describes: the interfaces it made or
+was handed, and the routes and rules the program asked for, each route with
+the program's tag.
+
+- It never rewrites an address or a route, and never picks a gateway. What
+  the program leaves unset, the system decides.
+- `Tun::protect`, which the program calls, binds a socket on a desktop to the
+  interface of the system's own first default route that leaves by another
+  interface. It changes no route.
+- It changes a route of the system's only to give the program's preference
+  and scope their effect, and puts it back:
+  - on macOS, a preferred route takes the place of the system's route to its
+    destination while it lives;
+  - on Windows, the routes after one of the program's get just enough metric
+    to come after it, and a scoped route gets a copy of the other sockets'
+    route beside it.
+
+### Safe by construction
+
+- **Only the kernel.** Open only sockets that reach the kernel, such as
+  netlink on Linux, never one that reaches a network. Take no third-party
+  crate for the calls to the system.
+- **`unsafe` by hand, and small.** Each `unsafe` block holds one unsafe
+  operation, with a `SAFETY` comment that says why it is sound. The lints
   deny anything else.
-- **It decides nothing.** It changes only what the program describes:
-  the interfaces it made or was handed, and the routes and rules the
-  program asked for, each route carrying the program's tag. It makes no
-  routing or addressing decision of its own: it sets every address and
-  route as described, never rewrites one, never picks a gateway, and
-  leaves what the program does not set to the system. `Tun::protect`,
-  which the program calls, binds a socket on a desktop to the interface
-  of the system's own first default route that leaves by another
-  interface, and changes no route. The crate changes a route of the
-  system's only to give the program's preference and scope their
-  effect, and puts it back: on macOS a preferred route takes the place
-  of the system's route to its destination while it lives; on Windows
-  the routes after one of the program's get just enough metric to come
-  after it, and a scoped route gets a copy of the other sockets' route
-  beside it.
-- **The same effect on every system.** An action gives the same effect
-  on the device's networking on every system, not only the same result:
-  the same routes taken in the same order, the same resolvers asked,
-  the same packets let through. The interface may take from any system,
-  or be designed for all of them at once.
-- **Check input from the caller and the system.** Bound each table
-  as it grows. Refuse an oversized request whole before changing the
-  system. Check names for the use made of them, including as arguments
-  to system programs. Check arithmetic on lengths, offsets and times.
-  Bound waits on the kernel and check returned counts against the
-  actual buffer, even after a successful call. Test both sides of each
-  bound. Every parser has tests that cut and corrupt its input, and
-  those named under Checks have randomised tests with the generator
-  in `src/fuzz.rs`.
-- **Check what the system holds.** A change is read back after it is
-  made, and a change that fails part way is undone. No system refuses
-  one step after another the same way, so the unit test of that undoing
-  makes the crate's own steps fail, through a point that exists only in
-  its test build: `FAIL_AT` and `REFUSED` in `iface.rs`,
-  `FAIL_WRITE` in the Linux `mod.rs` and the Windows `iphlp.rs`,
-  `FAIL_CHECK` in the macOS `resolver.rs`, `REFUSE` in `advert.rs`,
-  `handover.rs` and the macOS `mod.rs`, `FAIL_SPAWN` in `notify.rs`,
-  `REFUSE_AFTER` in `command.rs`, and `KILLED_AFTER` and `BETWEEN` in
-  `resolvconf.rs`, which stop a write of `/etc/resolv.conf` part way as a
-  killed run would.
-- **Tests pass with no network.** A test that makes an interface, route
-  or rule changes the machine: it is `#[ignore]`d, runs only where
-  `NETHERTUN_CONTAINER` or `NETHERTUN_ROOT` is set, and runs in the
-  container of `cargo xtask linux` or a virtual machine kept for it.
+- **Trust no input**, from the caller or the system:
+  - Bound each table as it grows, and each wait on the kernel.
+  - Refuse an oversized request whole, before changing the system.
+  - Check returned counts against the actual buffer, even after a successful
+    call, and arithmetic on lengths, offsets and times.
+  - Check names for the use made of them, as arguments to system programs
+    too.
+  - Test both sides of each bound, and cut and corrupt the input of every
+    parser.
+
+### Check, and undo
+
+Read a change back after making it, and undo one that fails part way. No
+system refuses one step after another the same way, so the unit tests make
+the crate's own steps fail, at points that exist only in the test build:
+
+| Point | Where |
+|-------|-------|
+| `FAIL_AT`, `REFUSED` | `iface.rs` |
+| `FAIL_WRITE` | The Linux `mod.rs`, the Windows `iphlp.rs` |
+| `FAIL_CHECK` | The macOS `resolver.rs` |
+| `REFUSE` | `advert.rs`, `handover.rs`, the macOS `mod.rs` |
+| `REFUSE_AFTER` | `command.rs` |
+| `FAIL_SPAWN` | `notify.rs` |
+| `KILLED_AFTER`, `BETWEEN` | `resolvconf.rs`, which stop a write of `/etc/resolv.conf` part way, as a killed run would |
+
+### Tests that change the machine
+
+Tests pass with no network. One that makes an interface, a route or a rule is
+`#[ignore]`d, and runs only where `NETHERTUN_CONTAINER` or `NETHERTUN_ROOT`
+is set: in the container of `cargo xtask linux`, or a virtual machine kept
+for it.
 
 ## Commit messages
 
-The first line is `area: what the change does`, in the imperative,
-lowercase after the colon, with no full stop and within about 72
-characters, such as `linux: read the MTU back after setting it`. The
-areas are `config`, `iface`, `tun`, `tap`, `device`, `emulate`,
-`error`, `route`, `rule`, `resolver`, `system`, `handover`, `setup`, `advert`, `sys`,
-`linux`, `macos`, `windows`, `android`, `ios`, `docs`, `examples`,
-`tests`, `xtask`, `deps` and `ci`; a change to the order of routes, a
-route's MTU or a reserve in a tunnel is `route`, and to the order of
-resolvers `resolver`. A change to the whole crate names no area. After a
-blank line, the body says why, where the first line does not.
+```text
+linux: read the MTU back after setting it
+
+Why the change is made, where the first line does not say it.
+```
+
+- **The first line** is `area: what the change does`: in the imperative,
+  lowercase after the colon, with no full stop, and within about 72
+  characters.
+- **The area** is one of:
+  - the API: `config`, `iface`, `tun`, `tap`, `device`, `emulate`, `error`,
+    `route`, `rule`, `resolver`, `system`, `handover`, `setup`, `advert`;
+  - the systems: `sys`, `linux`, `macos`, `windows`, `android`, `ios`;
+  - the rest: `docs`, `examples`, `tests`, `xtask`, `deps`, `ci`.
+- **The order of routes**, a route's MTU and a reserve in a tunnel are
+  `route`. The order of resolvers is `resolver`.
+- **A change to the whole crate** names no area.

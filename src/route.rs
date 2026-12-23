@@ -1,16 +1,15 @@
-//! Routes through any interface, the system's routes and default routes,
-//! and watching them for changes: what a program needs to route traffic as
-//! it chooses, such as through the uplink, the interface the machine's
-//! traffic leaves by where no more specific route takes it. The system's
-//! interfaces, addresses and forwarding are in [`crate::system`].
+//! Routes through any interface, the system's routes, and watching for changes.
 //!
-//! The crate chooses nothing here: it adds the routes the program
-//! describes, tagged with the program's tag, and checks that the system
-//! holds them.
+//! A program uses these to route traffic through an interface it did not make,
+//! such as the uplink: the interface the machine's traffic leaves by where no
+//! more specific route takes it. Interfaces, addresses and forwarding are in
+//! [`crate::system`].
 //!
-//! On Android the system's routes and default routes are read through the
-//! app's `Context`: until the app has given its tunnel to [`crate::setup`],
-//! reading and watching them fail with [`ErrorKind::PermissionDenied`].
+//! - **The program chooses.** The crate adds the routes the program describes,
+//!   marked with the program's tag, and checks that the system holds them.
+//! - **On Android**, reading and watching the routes fail with
+//!   [`ErrorKind::PermissionDenied`] until the app has given its tunnel to
+//!   [`crate::setup`], since the crate reads through the app's `Context`.
 
 use std::net::IpAddr;
 use std::time::Duration;
@@ -232,13 +231,17 @@ pub struct DefaultRoute {
     /// link has none.
     pub gateway: Option<IpAddr>,
     /// The metric the system compares it by: of two default routes of one
-    /// version, the system takes the one with the lower. A preferred one
-    /// the crate added reads 0, but on Windows the metric is the route's
-    /// and its interface's together, so a preferred one reads its
-    /// interface's metric, or more where another program's preferred route
-    /// came to the destination first; its place in this list, not its
-    /// metric, says which comes first. macOS, which keeps none, gives an
-    /// unscoped default route 0 and a scoped one 1.
+    /// version, the system takes the one with the lower.
+    ///
+    /// Go by the route's place in this list rather than by this number to tell
+    /// which comes first:
+    ///
+    /// - **A preferred route the crate added** reads 0. On Windows the metric is
+    ///   the route's and its interface's together, so it reads its interface's
+    ///   metric, or more where another program's preferred route came to the
+    ///   destination first.
+    /// - **macOS** keeps no metric: an unscoped default route reads 0 and a
+    ///   scoped one 1.
     pub metric: u32,
     /// Whether it is of IPv6.
     pub ipv6: bool,
@@ -335,19 +338,22 @@ pub(crate) fn order(routes: &mut [DefaultRoute]) {
 ///
 /// # Errors
 ///
-/// Fails with [`crate::ErrorKind::InvalidInput`] for a route that is not
-/// valid, with [`crate::ErrorKind::Gone`] where there is no such
-/// interface, with [`crate::ErrorKind::Refused`] where the crate, this
-/// process or another holds a route it would clash with, or where on Linux
-/// the calling thread is in another network namespace, where the system
-/// refuses the route, with [`crate::ErrorKind::Mismatch`] where it does not
-/// hold it afterwards, with [`crate::ErrorKind::TimedOut`] where another process's
-/// change of routes holds past 5 s on Linux, macOS and Windows, and with
-/// [`crate::ErrorKind::Unsupported`] where
-/// [`crate::Capability::ChangeRoutes`] is not supported, for a route in a
-/// table of its own where [`crate::Capability::UseRoutingRules`] is not, and for a
-/// route in a table of its own or scoped through an emulated TAP
-/// interface, whose emulator finds next hops in one table.
+/// Fails where the system refuses the route, and with:
+///
+/// - [`crate::ErrorKind::InvalidInput`] for a route that is not valid;
+/// - [`crate::ErrorKind::Gone`] where there is no such interface;
+/// - [`crate::ErrorKind::Refused`] where the crate, this process or another
+///   holds a route it would clash with, or where on Linux the calling thread
+///   is in another network namespace;
+/// - [`crate::ErrorKind::Mismatch`] where the system does not hold it
+///   afterwards;
+/// - [`crate::ErrorKind::TimedOut`] where another process's change of routes
+///   holds past 5 s on Linux, macOS and Windows;
+/// - [`crate::ErrorKind::Unsupported`] where
+///   [`crate::Capability::ChangeRoutes`] is not supported, for a route in a
+///   table of its own where [`crate::Capability::UseRoutingRules`] is not, and
+///   for a route in a table of its own or scoped through an emulated TAP
+///   interface, whose emulator finds next hops in one table.
 ///
 /// # Examples
 ///
@@ -509,26 +515,28 @@ fn room(interface: u32, route: &Route, what: &dyn Fn() -> String) -> Result<()> 
 /// as [`add`] does: such as a default route through another gateway in place of
 /// the system's.
 ///
+/// **To take precedence and keep the system's routes**, add a
+/// [`Route::preferred`] one instead.
+///
 /// The destination is never without a route on the way, but on macOS where a
 /// route through a gateway takes the place of a direct one, or the other way
 /// round: macOS cannot turn one into the other, so there it is without one for
-/// a moment. To take precedence while keeping the system's routes, add a
-/// [`Route::preferred`] one instead.
+/// a moment.
 ///
 /// # Errors
 ///
-/// Fails as [`add`] does for a route that is not valid, an interface that is
-/// not there and a wait for another process; where the system refuses the
-/// route; with [`crate::ErrorKind::Mismatch`] where the system does not hold
-/// it, or holds another to the destination, afterwards; and with
-/// [`crate::ErrorKind::Unsupported`] where
-/// [`crate::Capability::ChangeRoutes`] is
-/// not supported, or for a route in a table of its own where
-/// [`crate::Capability::UseRoutingRules`] is not, or in a table of its own or scoped
-/// through an emulated TAP interface, as [`add`] fails.
-/// Where the system took the route,
-/// what it took the place of stays gone, as the destination is never
-/// without a route: only a refusal leaves the routes as they were.
+/// Fails where the system refuses the route, which leaves the routes as they
+/// were, and as [`add`] does for a route that is not valid, an interface that
+/// is not there and a wait for another process. It also fails with:
+///
+/// - [`crate::ErrorKind::Mismatch`] where the system does not hold the route
+///   afterwards, or holds another to the destination;
+/// - [`crate::ErrorKind::Unsupported`] where
+///   [`crate::Capability::ChangeRoutes`] is not supported, and for a route in a
+///   table of its own or scoped where [`add`] fails so.
+///
+/// Once the system took the route, what it took the place of stays gone, even
+/// where the call then fails.
 ///
 /// # Examples
 ///
@@ -643,14 +651,14 @@ pub fn replace(interface: u32, route: &Route, tag: Option<Tag>) -> Result<()> {
 ///
 /// # Errors
 ///
-/// Fails where the system refuses it or does not say whether the interface
-/// is there, keeping what the crate holds for the route; with
-/// [`crate::ErrorKind::TimedOut`] where another process changes routes
-/// past 5 s, as [`add`] does, though on macOS and Windows a route this
-/// process holds nothing of waits for no other process; and with
-/// [`crate::ErrorKind::Unsupported`] where
-/// [`crate::Capability::ChangeRoutes`] is
-/// not supported.
+/// Fails where the system refuses it or does not say whether the interface is
+/// there, keeping what the crate holds for the route, and with:
+///
+/// - [`crate::ErrorKind::TimedOut`] where another process changes routes past
+///   5 s, as [`add`] does. On macOS and Windows a route this process holds
+///   nothing of waits for no other process.
+/// - [`crate::ErrorKind::Unsupported`] where
+///   [`crate::Capability::ChangeRoutes`] is not supported.
 ///
 /// # Examples
 ///
@@ -778,14 +786,17 @@ pub struct Watch {
 impl Watch {
     /// Starts watching.
     ///
-    /// The watch is told of each change at once on every system: by the kernel
-    /// on the desktops, by the routing socket on iOS, and on Android, which
-    /// tells an app of a change through `ConnectivityManager.NetworkCallback`
-    /// alone, by a callback of the crate's own, a class it writes and loads in
-    /// memory, from Android 8. Where the system tells of none, the watch reads
-    /// the routes, addresses and interfaces again while it waits, about every
-    /// quarter of a second, and sees what differs from its last look, as
-    /// [`Watch::changed`] says.
+    /// The watch is told of each change at once on every system:
+    ///
+    /// - **On Linux, macOS and Windows** by the kernel, and on iOS by the routing
+    ///   socket.
+    /// - **On Android**, from Android 8, by a callback of the crate's own, a class
+    ///   it writes and loads in memory: the system tells an app of a change
+    ///   through `ConnectivityManager.NetworkCallback` alone.
+    ///
+    /// Where the system tells of none, the watch reads the routes, addresses and
+    /// interfaces again while it waits, about every quarter of a second, and sees
+    /// what differs from its last look, as [`Watch::changed`] says.
     ///
     /// # Errors
     ///
@@ -817,12 +828,12 @@ impl Watch {
     /// returns whether one came.
     ///
     /// Changes that came since the last call count, and several count as one.
-    /// A change is told at once where the system tells of it. On a phone
-    /// that gives the crate no source of changes, the watch compares what
-    /// the system holds with what it held at the last look, about every
-    /// quarter of a second, beside the time a read of the system takes: it
-    /// sees a difference that lasts until a look, and not a change undone
-    /// between two looks.
+    /// A change is told at once where the system tells of it.
+    ///
+    /// On a phone that gives the crate no source of changes, the watch compares
+    /// what the system holds with its last look, about every quarter of a
+    /// second, beside the time a read of the system takes. It sees a difference
+    /// that lasts until a look, and not a change undone between two.
     ///
     /// # Errors
     ///

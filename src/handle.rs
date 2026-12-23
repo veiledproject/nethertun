@@ -11,34 +11,39 @@ macro_rules! interface_handle {
             ///
             /// Changes are made one at a time, beside the reads and writes of
             /// other threads. Where a step fails, what was changed is put
-            /// back, so the interface keeps the description it held; where
+            /// back, so the interface keeps the description it held. Where
             /// putting it back fails too, the error says so, and part of the
             /// change may remain.
             ///
+            /// # A route that changes
+            ///
             /// A route that changes in any part, and every route where the
-            /// tag changes, is removed before its new form is added: for that
+            /// tag changes, is removed before its new form is added. For that
             /// moment its destination takes the next route that matches, such
-            /// as the system's default route. A program that must keep a
-            /// destination inside the interface throughout adds the new route
-            /// beside the old, as one of another preference, before it drops
-            /// the old. On Windows the two must differ in their gateway, or
-            /// go through another interface: Windows keeps one route to a
+            /// as the system's default route.
+            ///
+            /// **To keep a destination inside the interface throughout**, add
+            /// the new route beside the old, as one of another preference,
+            /// before you drop the old. On Windows the two must also differ in
+            /// their gateway or interface: Windows keeps one route to a
             /// destination through one interface and gateway, and refuses a
-            /// second one of another preference or scope there with
-            /// [`crate::ErrorKind::Refused`]. Where neither can differ, the
-            /// change leaves that moment.
+            /// second there with [`crate::ErrorKind::Refused`]. Where neither
+            /// can differ, the change leaves that moment.
             ///
             /// # Errors
             #[doc = concat!(
-                "Fails as [`", stringify!($ty), "::create`] does; with ",
-                "[`crate::ErrorKind::InvalidInput`] where `config` names another ",
-                "interface or, for a TAP interface, asks for the other ",
-                "[`crate::TapMode`]; and with [`crate::ErrorKind::Refused`] where ",
-                "it names a route the program added through the interface with ",
-                "[`crate::route::add`] under another tag, or, on Linux, where the ",
-                "calling thread is in another network namespace than the one the ",
-                "interface was made in. The interface is then left as it was."
+                "Fails as [`", stringify!($ty), "::create`] does, and leaves the ",
+                "interface as it was. It also fails with:"
             )]
+            ///
+            /// - [`crate::ErrorKind::InvalidInput`] where `config` names another
+            ///   interface or, for a TAP interface, asks for the other
+            ///   [`crate::TapMode`];
+            /// - [`crate::ErrorKind::Refused`] where it names a route the program
+            ///   added through the interface with [`crate::route::add`] under
+            ///   another tag, or, on Linux, where the calling thread is in
+            ///   another network namespace than the one the interface was made
+            ///   in.
             pub fn apply(&self, config: &crate::Config) -> crate::Result<()> {
                 self.interface.apply(config)
             }
@@ -63,23 +68,32 @@ macro_rules! interface_handle {
             /// Keeps `socket` out of the interface: its connections leave by the
             /// network the system would use without it.
             ///
-            /// Call it before the socket connects or sends. On Android it is
-            /// `VpnService.protect`; on iOS, and in a Network Extension on macOS,
-            /// a packet tunnel provider's own connections leave outside its
-            /// tunnel already, and this does nothing. Elsewhere the crate binds
-            /// the socket, as [`crate::system::bind`] does, to the interface of
-            /// the system's first default route of the socket's version, by
-            /// [`crate::route::defaults`], that leaves by another interface; on
-            /// macOS, where a default route replaced by one through this
-            /// interface stays scoped to its own, that one counts too. A program
-            /// that wants another interface binds the socket itself.
+            /// Call it before the socket connects or sends. What it does
+            /// depends on the system:
+            ///
+            /// - **On Linux, macOS and Windows** the crate binds the socket, as
+            ///   [`crate::system::bind`] does, to the interface of the system's
+            ///   first default route of the socket's version, by
+            ///   [`crate::route::defaults`], that leaves by another interface.
+            ///   On macOS a default route replaced by one through this
+            ///   interface stays scoped to its own, and counts too.
+            /// - **On Android** it is `VpnService.protect`.
+            /// - **On iOS**, and in a Network Extension on macOS, it does
+            ///   nothing: a packet tunnel provider's own connections leave
+            ///   outside its tunnel already.
+            ///
+            /// To use another interface, bind the socket with
+            /// [`crate::system::bind`].
             ///
             /// # Errors
             ///
             /// Fails where the system refuses, and with
-            /// [`crate::ErrorKind::Refused`] where no default route of the
-            /// socket's version leaves by another interface, and on Linux from
-            /// a thread in another network namespace, whose routes are others.
+            /// [`crate::ErrorKind::Refused`]:
+            ///
+            /// - where no default route of the socket's version leaves by
+            ///   another interface;
+            /// - on Linux, from a thread in another network namespace, whose
+            ///   routes are others.
             pub fn protect(&self, socket: &impl crate::Socket) -> crate::Result<()> {
                 self.interface.protect(socket.raw_socket())
             }

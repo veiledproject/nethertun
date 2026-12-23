@@ -1,12 +1,9 @@
 //! Virtual network interfaces, TUN and TAP, with the same API on Linux,
 //! macOS, Windows, Android and iOS.
 //!
-//! A program describes the interface it wants in a [`Config`], and
-//! [`Tun::create`] or [`Tap::create`] makes it so: it creates the
-//! interface, sets its MTU, addresses and routes, and brings it up. The
-//! interface then reads and writes one IP packet, or for a TAP interface
-//! one Ethernet frame, per call, with no header of the system's own.
-//! [`Tun::apply`] changes a running interface to a new description.
+//! Describe the interface you want in a [`Config`], and [`Tun::create`] makes
+//! it, sets its addresses, routes and DNS servers, and brings it up. Then
+//! read and write its IP packets, one per call.
 //!
 //! ```no_run
 //! use nethertun::{Config, Tun};
@@ -17,6 +14,7 @@
 //!     .with_address("10.7.0.1/24".parse()?)
 //!     .with_route("10.8.0.0/16".parse()?);
 //! let tun = Tun::create(&config)?;
+//!
 //! let mut packet = vec![0; 65_535];
 //! let n = tun.read(&mut packet)?;
 //! tun.write(&packet[..n])?;
@@ -24,125 +22,67 @@
 //! # }
 //! ```
 //!
-//! # The same on every system
+//! **New here?** Start with the [`guide`]: it walks through each use with
+//! code, the most common first.
 //!
-//! Every type and function exists on every system, and gives the same
-//! effect. What a system lacks, the crate builds where the system offers a
-//! way: a route's MTU on the interfaces it made, scoped routes on Linux and
-//! Windows, the order of routes to one destination, routes from router
-//! advertisements, routes in reserve in a phone's tunnel, TAP interfaces
-//! over TUN, and keeping a socket out of an interface on a desktop.
+//! # What you can do
 //!
-//! What a system cannot do at all fails at run time with
-//! [`ErrorKind::Unsupported`], whose message names the system and what it
-//! lacks, and [`supported`] says so beforehand; the [README's
-//! table](https://github.com/veiledproject/nethertun#features-by-platform)
-//! shows each system's, and its notes where a capability is a wish, such as
-//! an interface's name, or depends on the arguments or on what the system
-//! holds, such as a combination a tunnel cannot hold, or a file the crate
-//! cannot write, which then fail with `Unsupported` too. A wrong argument
-//! fails with [`ErrorKind::InvalidInput`] before the system is asked
-//! anything. Every error is the crate's own [`Error`], whose [`ErrorKind`]
-//! means the same on every system and whose source is what the system
-//! reported.
+//! | To | Use | In the guide |
+//! |----|-----|--------------|
+//! | Send some or all traffic through a tunnel | [`Config::with_route`] | [A VPN client](guide#a-vpn-client), [a split tunnel](guide#a-split-tunnel) |
+//! | Set the tunnel's DNS servers | [`Resolvers`] | [A VPN client](guide#a-vpn-client) |
+//! | Keep a connection outside the tunnel | [`Tun::protect`] | [Reaching the uplink](guide#reaching-the-uplink) |
+//! | Read packets, blocking or async | [`Tun::read`], [`Device::poll_readable`] | [Packets](guide#reading-and-writing-packets), [async](guide#reading-in-an-async-program) |
+//! | Change an interface while it runs | [`Tun::apply`] | [Changing a running interface](guide#changing-a-running-interface) |
+//! | Carry Ethernet frames | [`Tap`] | [TAP interfaces](guide#tap-interfaces) |
+//! | Run the packet loop without administrator rights | [`Handover`] | [Splitting a program](guide#splitting-a-program-by-its-rights) |
+//! | Read, change and watch the system's network | [`route`], [`resolver`], [`system`], [`rule`] | [Reading the system](guide#reading-the-system) |
 //!
-//! What a program carries for its system, it gives [`setup`] once at its
-//! start, which ignores what does not apply: a `wintun.dll` carried in the
-//! binary, and the tunnel a phone hands a VPN app. The crate hides how each
-//! system does the rest: the name macOS gives a utun, which [`Tun::name`]
-//! reports; the header before each packet of a utun; and the pair of `feth`
-//! interfaces behind a TAP interface on macOS.
+//! # What each platform needs
 //!
-//! # Rights and lifetime
+//! | Platform | To make an interface, the program |
+//! |----------|-----------------------------------|
+//! | Linux | runs as root, or [holds `CAP_NET_ADMIN`](mod@reference#rights-on-linux) |
+//! | macOS | runs as root |
+//! | Windows | runs as an administrator, with [`wintun.dll`](mod@reference#wintundll) |
+//! | Android | is a VPN app, and gives [`setup`] its `VpnService` |
+//! | iOS | is a packet tunnel provider, and gives itself to [`setup`] |
 //!
-//! Making an interface and changing the system's routes need the system's
-//! administrator rights: the capability `CAP_NET_ADMIN` on Linux, which
-//! root holds; root on macOS; an administrator on Windows. On Linux, every
-//! change of a route, a rule or resolvers, every removal of an IPv4
-//! address, and every call with a [`Tag`], also needs `/run/nethertun`
-//! to be a folder of the process's own account that no other account may
-//! open, where the processes take turns and keep their records: the crate
-//! makes it where it runs as root, and fails with
-//! [`ErrorKind::PermissionDenied`] where the folder is another account's.
-//! A service of another account with `CAP_NET_ADMIN` gets it from systemd
-//! with `RuntimeDirectory=nethertun` and `RuntimeDirectoryMode=0700`.
-//! `/run` must exist, `/proc` must be mounted, and resolvers set through
-//! `/etc/resolv.conf` need `/var/lib`. A process makes its changes in one
-//! network namespace, that of the thread that makes the first: a change
-//! from a thread in another fails, most with [`ErrorKind::Refused`], and
-//! an interface may drop on any. On
-//! Android and iOS the app is a VPN, and the system makes the tunnel the
-//! app gives [`setup`]. A [`Handover`] lets a helper with those rights
-//! hand the device to an engine without them.
+//! The rest of the program is the same everywhere. [`setup`] ignores what the
+//! system it runs on does not need.
 //!
-//! When a [`Tun`] or [`Tap`] drops, the crate takes back what it gave the
-//! system: the interface goes, with its addresses and the routes through
-//! it. On Linux this includes an interface whose descriptor the helper
-//! handed to an engine. If the helper is killed before the drop, the
-//! engine keeps the interface while it holds the descriptor. The tunnel
-//! of a phone's VPN app or a packet tunnel provider stays the app's,
-//! with the settings the crate gave it cleared.
-//! What a program that was killed left behind, the next run with the same
-//! [`Tag`] removes, where the system keeps a record of it; one running
-//! process at a time holds a tag there, as [`Tag`] says.
+//! # Good to know
 //!
-//! # Threads
+//! - **It works the same everywhere.** Every type and function exists on every
+//!   platform and has the same effect. What a system lacks, the crate builds
+//!   where it can.
+//! - **Ask first where platforms differ.** [`supported`] says whether this
+//!   system can do something, and the [table of features by
+//!   platform](https://github.com/veiledproject/nethertun#features-by-platform)
+//!   shows them all. A call the system cannot serve fails with
+//!   [`ErrorKind::Unsupported`].
+//! - **Errors mean the same everywhere.** Match on [`Error::kind`]. The error's
+//!   source is what the system reported.
+//! - **Dropping cleans up.** When a [`Tun`] or [`Tap`] drops, its interface goes,
+//!   with its addresses, routes and DNS servers.
+//! - **So does the next run after a crash.** Give the description a [`Tag`], and
+//!   the next run removes what a killed one left.
+//! - **Share it between threads.** Every handle is `Send` and `Sync`: one thread
+//!   can read while another writes or changes the interface.
+//! - **It changes only what you describe.** The crate chooses no route or address
+//!   of its own, and opens no socket that reaches a network.
 //!
-//! Every handle is `Send` and `Sync`, and is shared between threads by
-//! reference. One thread can read a device while another writes to it or
-//! changes the interface with [`Tun::apply`]: changes are made one at a
-//! time, and two reads at once each take a different packet. A
-//! [`route::Watch`] and a [`Handover`] can be waited on from another thread
-//! than the one that made them.
+//! # Where to go next
 //!
-//! An async task waits on a device with [`Device::poll_readable`] and on a
-//! watch with [`route::Watch::poll_changed`], on every system and with any
-//! runtime. The crate starts a few threads of its own, each only while it
-//! has work: one that wakes those tasks; those that follow the system's
-//! routes, where a route waits behind them or a route taken from an
-//! advertisement ends; those of a [`Handover`]'s relay, and of the output
-//! of a system program; and on Windows one that gives a TAP adapter
-//! its settings again after Windows restarted it, and one that restarts it
-//! for a new MAC.
-//!
-//! # What it touches
-//!
-//! The crate changes only what the program describes: the interfaces it
-//! made or was handed, and the routes and rules the program asked for,
-//! each route carrying the program's tag where it gave one. It opens no
-//! socket that reaches a network: to set up networking on Linux, only the
-//! TUN device and netlink sockets to the kernel; elsewhere also unbound
-//! sockets that carry a request to the kernel, such as a setting of an
-//! interface, and never a packet. A [`Handover`] adds a
-//! socket on the machine alone between the helper and the engine: a Unix
-//! socket, and a pair of them for a relay, or a named pipe on Windows. It
-//! decides nothing: every address and [`Route`]
-//! is set as the program describes it, with the gateway, preference and
-//! table the program chose, and what the program leaves unset the system
-//! decides as it does for any route.
-//!
-//! # The items
-//!
-//! - [`Tun`], [`Tap`] and their [`Device`], which carry packets and frames.
-//! - [`Config`], with its [`Route`]s, [`Resolvers`], [`Prefix`]es and
-//!   [`Tag`]: the description of an interface.
-//! - [`route`], [`rule`] and [`resolver`]: routes, Linux's routing rules
-//!   and resolvers through any interface, and those the system holds.
-//! - [`system`]: the system's interfaces, addresses and forwarding, and
-//!   binding a socket to an interface.
-//! - [`Handover`], [`setup`] and [`supported`].
-//!
-//! # Where to start
-//!
-//! The [`guide`] walks through each use with code, the most common first:
-//! making an interface, a VPN client, a split tunnel, the packet loop,
-//! changes, errors, routes, the uplink, TAP interfaces, phones, handing a
-//! device on, and routers. The repository's `examples/` carry each one
-//! further as a program to run.
+//! - The [`guide`]: how to do each thing, with code.
+//! - The [`mod@reference`]: each platform in detail, with its conditions and
+//!   [limitations](mod@reference#limitations).
+//! - The [examples](https://github.com/veiledproject/nethertun/tree/main/examples):
+//!   short programs to run.
 //!
 //! **Using a coding agent?** Point it to the [Nethertun skill], in
-//! `skills/nethertun/SKILL.md` of the crate's package: what to know to
-//! write a program that leaves the machine's network as it found it.
+//! `skills/nethertun/SKILL.md` of the crate's package: what to know to write a
+//! program that leaves the machine's network as it found it.
 //!
 //! [Nethertun skill]: https://github.com/veiledproject/nethertun/blob/main/skills/nethertun/SKILL.md
 
@@ -177,11 +117,17 @@ mod tunnel;
 ///
 /// The same text is `GUIDE.md` in the repository.
 #[doc = include_str!("../GUIDE.md")]
+pub mod guide {}
+
+/// Each platform in detail, with the conditions that apply and what fails.
+///
+/// The same text is `REFERENCE.md` in the repository.
+#[doc = include_str!("../REFERENCE.md")]
 #[expect(
     clippy::doc_markdown,
-    reason = "the guide is read on its own too, where a product name such as OpenVPN stays a plain word"
+    reason = "the reference is read on its own too, where a product name such as OpenVPN stays a plain word"
 )]
-pub mod guide {}
+pub mod reference {}
 
 pub use config::{
     Config, Forwarding, MAX_DOMAINS, MAX_ENTRIES, MAX_MTU, MAX_SERVERS, MIN_MTU, Preference,
@@ -203,16 +149,16 @@ pub const MAX_HANDOVER_NAME: usize = 64;
 
 /// Something a system may or may not be able to do, for [`supported`].
 ///
-/// Each name says what a program can do. The core comes first: a TUN or TAP
-/// interface with its addresses, routes and DNS servers. That and all up to
-/// [`Capability::ReadResolvers`] works on every system the crate runs on, but
-/// for what a description says of an older one, and is listed so that one
-/// list answers every question. The rest is for special
-/// cases, and depends on what each system allows.
+/// Each name says what a program can do:
 ///
-/// The `Read` ones are about what the system holds, the `Change` ones about
-/// any interface and the system itself, and the others about the program's own
-/// interface.
+/// - `Read…` is about what the system holds;
+/// - `Change…` is about any interface, and the system itself;
+/// - the others are about the program's own interface.
+///
+/// The core comes first: a TUN or TAP interface with its addresses, routes and
+/// DNS servers. All up to [`Capability::ReadResolvers`] works on every system the
+/// crate runs on, but for what a description says of an older one. The rest is
+/// for special cases, and depends on what each system allows.
 ///
 /// Where one is not supported, its calls fail with
 /// [`ErrorKind::Unsupported`], unless its description says what happens
@@ -246,10 +192,12 @@ pub enum Capability {
     ///
     /// The program reads and writes Ethernet frames of IPv4 and IPv6, and the
     /// system is one host behind them, with a MAC address, ARP and neighbour
-    /// discovery. The system itself has a TUN interface, which cannot join a
-    /// bridge of its own: that takes [`Capability::CreateNativeTap`].
-    /// [`TapMode::Auto`], the default, takes the native one where there is one
-    /// and this one elsewhere, so [`Tap::create`] works on every system.
+    /// discovery.
+    ///
+    /// The system itself has a TUN interface, which cannot join a bridge of its
+    /// own: that takes [`Capability::CreateNativeTap`]. [`TapMode::Auto`], the
+    /// default, takes the native one where there is one and this one elsewhere,
+    /// so [`Tap::create`] works on every system.
     CreateEmulatedTap,
     /// Give the interface its IPv4 and IPv6 addresses, with
     /// [`Config::with_address`].
@@ -299,10 +247,11 @@ pub enum Capability {
     /// [`Route::with_scope`]: every other socket keeps the route it had.
     ///
     /// The scope chooses which sockets use the route. It does not limit where a
-    /// bound socket can go: see [`Capability::BindSocket`]. In a tunnel on
-    /// Android it takes a kernel of Linux 5.7 or later, and a route of IPv4: one
-    /// of IPv6 fails with [`ErrorKind::Unsupported`]. So does every scoped route
-    /// through an emulated TAP interface.
+    /// bound socket can go: see [`Capability::BindSocket`].
+    ///
+    /// In a tunnel on Android it takes a kernel of Linux 5.7 or later. Even where
+    /// this is supported, two kinds fail with [`ErrorKind::Unsupported`]: a scoped
+    /// route of IPv6 in such a tunnel, and any through an emulated TAP interface.
     ScopeRoutes,
     /// Prefer the interface's DNS servers to those of the other interfaces,
     /// with [`Resolvers::preferred`].
@@ -460,19 +409,25 @@ pub(crate) fn deadline(timeout: std::time::Duration) -> std::time::Instant {
 /// Where it cannot, the calls that need it fail with
 /// [`ErrorKind::Unsupported`]. Where it can, a call may still fail so for
 /// its arguments or what the system holds, as each capability's
-/// documentation and the README's notes say. Most answers stay the same
-/// for the life of the process; a few depend on what the machine holds and
-/// can change during a run: [`Capability::CreateNativeTap`] in a native Windows
-/// process, once `tap-windows6`'s package is in the driver store;
-/// on Linux, [`Capability::SetResolvers`] and [`Capability::ChangeResolvers`],
-/// where systemd-resolved starts or stops or `/etc/resolv.conf` becomes a
-/// link, and [`Capability::SetDomainResolvers`],
-/// [`Capability::ReadDomainResolvers`] and
-/// [`Capability::ChangeDomainResolvers`], where systemd-resolved starts or
-/// stops; and on macOS, [`Capability::CreateNativeTap`] and
-/// [`Capability::ScopeRoutes`] once the program is set up with a Network
-/// Extension's packet tunnel. Ask again before a call that needs one of
-/// those.
+/// documentation and the README's notes say.
+///
+/// # Answers that can change
+///
+/// Most answers stay the same for the life of the process. Ask again before
+/// a call that needs one of these:
+///
+/// - **On Linux**, [`Capability::SetResolvers`] and
+///   [`Capability::ChangeResolvers`], where systemd-resolved starts or stops
+///   or `/etc/resolv.conf` becomes a link.
+/// - **On Linux**, [`Capability::SetDomainResolvers`],
+///   [`Capability::ReadDomainResolvers`] and
+///   [`Capability::ChangeDomainResolvers`], where systemd-resolved starts or
+///   stops.
+/// - **On macOS**, [`Capability::CreateNativeTap`] and
+///   [`Capability::ScopeRoutes`], once the program is set up with a Network
+///   Extension's packet tunnel.
+/// - **On Windows**, [`Capability::CreateNativeTap`] in a native process, once
+///   `tap-windows6`'s package is in the driver store.
 ///
 /// # Examples
 ///
@@ -505,24 +460,24 @@ pub(crate) fn needs(capability: Capability, what: &str) -> Result<()> {
 /// Installs the driver that native TAP interfaces need, where the system
 /// needs one.
 ///
-/// On Windows that is `OpenVPN`'s `tap-windows6`, installed as an
-/// administrator from the package whose `.inf` is at `inf`. The system
-/// installs what the package's folder holds with an administrator's
-/// rights, so the `.inf` and the rest of its package must be in a folder
-/// no other account may write, such as the program's own in Program Files,
-/// and never in the working directory or a temporary folder.
+/// On Windows that is `OpenVPN`'s `tap-windows6`, installed as an administrator
+/// from the package whose `.inf` is at `inf`. Every other system has nothing to
+/// install, and this does nothing there, so a program's installer calls it the
+/// same way on every system.
 ///
-/// Every other system has nothing to install, and this does nothing there:
-/// Linux and macOS make native TAP interfaces with no driver, and Android and
-/// iOS have none, as [`Capability::CreateNativeTap`] says. So a program's installer
-/// calls it the same way on every system. It changes the whole system, so it
-/// belongs in a program's installer rather than in each run.
+/// - **Call it from an installer**, not in each run: it changes the whole
+///   system.
+/// - **Keep the package safe.** The system installs what its folder holds with
+///   an administrator's rights. Put the `.inf` and the rest in a folder no
+///   other account may write, such as the program's own in Program Files, and
+///   never in the working directory or a temporary folder.
 ///
 /// # Errors
 ///
-/// An emulated process on Windows, such as x64 on Arm, gets
-/// [`ErrorKind::Unsupported`]. A native process can fail if Windows
-/// refuses the package or needs a restart for it.
+/// - [`ErrorKind::Unsupported`] for an emulated process on Windows, such as x64
+///   on Arm.
+/// - A native process fails where Windows refuses the package or needs a
+///   restart for it.
 ///
 /// # Examples
 ///

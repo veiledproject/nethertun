@@ -8,80 +8,55 @@ use crate::device::Device;
 use crate::error::{Error, ErrorKind, Result};
 use crate::{Capability, supported};
 
-/// A helper's end of a handover, so that a helper with the system's
-/// rights makes the interface and an engine without them reads and writes
-/// its packets.
+/// Hands an interface's device to a process without the system's rights.
 ///
-/// The helper listens under a name that only one account may open, and
-/// sends the device to a process of that account; the engine receives it as
-/// a [`Device`] that behaves as the helper's did. The interface's settings
-/// stay with the helper. The same code runs on every system that supports
-/// [`Capability::HandOverDevice`]: the crate picks where each system listens.
+/// A helper with the rights makes the interface, and an engine without them
+/// reads and writes its packets. This is the helper's end.
 ///
-/// - On Linux and macOS a name is a Unix socket in a folder of the crate's
-///   own that only the system's account may write,
-///   `/run/nethertun-handover` on Linux and `/var/db/nethertun-handover`
-///   on macOS, so the helper runs as root, and the engine takes a device
-///   only from a helper running as root. Both refuse a folder there that
-///   another account made or may write.
-/// - On Android a name is an abstract Unix socket, which no file holds, and
-///   the engine takes a device only from a process of its own app's user or
-///   of the system's account.
-/// - On Windows a name is a named pipe, `\\.\pipe\nethertun-` and the
-///   name. The helper runs as an elevated administrator or as the system,
-///   its pipe belongs to the administrators, and the engine refuses a pipe
-///   that does not.
-/// - On iOS a name is a Unix socket in the folder that
-///   [`crate::Setup::with_handover_folder`] gave in both processes, the one
-///   of their app group. Every app there runs as the user `mobile`, which
-///   is the account to name, so it is the group's folder that keeps other
-///   apps out. The helper is the packet tunnel provider.
+/// 1. The helper makes the interface, and listens under a name that only one
+///    account may open, with [`Handover::listen`].
+/// 2. The engine, a process of that account, calls [`Handover::receive`] with
+///    the same name, and gets a [`Device`] that behaves as the helper's did.
+/// 3. The helper's [`Handover::send`] returns when the engine closes its
+///    device, so call it on a thread of its own. The interface's settings
+///    stay with the helper.
 ///
-/// A helper with a folder of its own on Linux or macOS listens at a path
-/// with [`Handover::listen_at`], and the engine receives with
-/// [`Handover::receive_at`]. The path's folder must belong to the system's
-/// account or to the helper's, and only its owner may write it: both calls
-/// refuse a folder that its group or others may write, with the sticky bit
-/// or without, so `/tmp` serves no helper. Anyone else who may write the
-/// folder could put a socket of their own in the helper's place, or take
-/// its name first. On Android an app's own folder may be open to its group,
-/// since the system keeps every other app out of it. The engine takes a
-/// device only from a helper running as the system's account or as the
-/// folder's owner, so a process that binds the path while no helper listens
-/// gives the engine nothing. On Windows a path names the pipe of its file
-/// name.
-///
-/// A helper without the system's account can give its socket to no other
-/// account. It names its own account, so the engine runs as the same
-/// account, and listens in a folder of its own that no one else may write:
-/// one it made with mode 0700, since a folder made with the process's mask
-/// is often open to its group. A folder of the system's account serves only
-/// a helper running as that account.
-///
-/// On Linux the device's descriptor itself passes over the socket. Where
-/// the crate does in
-/// the helper's device what the system does not, the helper hands the engine
-/// one end of a pair of sockets and relays the packets or frames through it:
-/// for an emulated TAP interface, route MTUs, routes from advertisements or
-/// advertisements the interface ignores, in a phone's tunnel, iOS's included, on macOS, where a native TAP interface's BPF device
-/// would let its holder bind it to any interface, and on Windows, where
-/// Wintun lets no session be handed on. Either way [`Handover::send`]
-/// returns only when the engine closes its device, on every system, so call
-/// it on a thread of its own. A description changed after the
-/// handover reaches an engine that holds the descriptor itself only through
-/// the system: on Linux, routes from advertisements taken from then on do
-/// not.
-///
-/// What the engine writes reaches the helper's interface as the helper's
-/// own device would carry it: where the interface takes routes from
-/// router advertisements, the engine's advertisements give it routes, at
-/// most 256 of the shortest prefix allowed. On Linux the interface goes
-/// when the helper's drops, even where the engine still holds the
-/// descriptor; after a helper that was killed, the engine keeps it while
-/// it holds the descriptor, and may make it persistent. The
-/// account named is one account, not a group. Where
-/// [`Capability::HandOverDevice`] is not supported, every call fails with
+/// The same code runs on every system that supports
+/// [`Capability::HandOverDevice`]. Elsewhere every call fails with
 /// [`ErrorKind::Unsupported`].
+///
+/// # Who may take part
+///
+/// The account named is one account, not a group. The engine takes a device
+/// only from a helper it can trust:
+///
+/// | System | The helper runs as |
+/// |--------|--------------------|
+/// | Linux, macOS | root |
+/// | Windows | an elevated administrator, or the system |
+/// | Android | the app's own user, or the system's account |
+/// | iOS | the packet tunnel provider, with the folder of the app group given to [`crate::Setup::with_handover_folder`] in both processes |
+///
+/// On iOS every app runs as the user `mobile`, which is the account to name:
+/// the group's folder is what keeps other apps out.
+///
+/// # A helper without root
+///
+/// On Linux and macOS a helper without root names its own account, since it
+/// can give its socket to no other, and the engine runs as that account too.
+/// They meet at a path, with [`Handover::listen_at`] and
+/// [`Handover::receive_at`], in a folder of the helper's own made with mode
+/// 0700. Both calls refuse a folder that others may write, so `/tmp` does
+/// not serve.
+///
+/// # The descriptor or a relay
+///
+/// On Linux the device's descriptor itself passes to the engine. Where the
+/// crate does work in the device, and on every other system, the helper
+/// relays the packets instead, behind the same calls. The
+/// [reference](mod@crate::reference#handing-a-device-on) says when, and what
+/// differs: which side ends the interface, and what a later change of the
+/// description reaches.
 ///
 /// # Examples
 ///
@@ -131,28 +106,32 @@ pub(crate) fn unsupported() -> Error {
 
 impl Handover {
     /// Listens under `name` for a process of the account `account`, which
-    /// alone may open it: a name, or on Linux, macOS and Android a user id,
-    /// which is taken as it is. Windows looks every account up by its
-    /// name.
+    /// alone may open it.
     ///
-    /// A name is 1 to 64 letters, digits, dots, dashes and underscores, and
-    /// does not start with a dot. On Android the processes of one app share
-    /// its user, which the app names by its id. A socket left under the name
-    /// by an earlier run that ended is replaced; one a helper still listens
-    /// at is not.
+    /// - **The name** is 1 to 64 letters, digits, dots, dashes and underscores,
+    ///   and does not start with a dot.
+    /// - **The account** is a name, or on Linux, macOS and Android a user id,
+    ///   which is taken as it is. On Android the processes of one app share its
+    ///   user, which the app names by its id.
+    /// - **A socket left under the name** by an earlier run that ended is
+    ///   replaced. One a helper still listens at is not.
     ///
     /// # Errors
     ///
-    /// Fails with [`ErrorKind::InvalidInput`] for a name that is not valid;
-    /// with [`ErrorKind::NameInUse`] where another helper listens under the
-    /// name, or on Android and Windows, where any process may take a name,
-    /// another process holds it; where the account is unknown; where the process may not listen there,
-    /// as a helper without the system's account on Linux and macOS may not,
-    /// which listens with [`Handover::listen_at`] instead; on iOS, with
-    /// [`ErrorKind::PermissionDenied`] where [`crate::setup`] was given no
-    /// folder; and with
-    /// [`ErrorKind::Unsupported`] where [`Capability::HandOverDevice`] is not
-    /// supported.
+    /// Fails where the account is unknown or the system refuses, and with:
+    ///
+    /// - [`ErrorKind::InvalidInput`] for a name that is not valid;
+    /// - [`ErrorKind::NameInUse`] where another helper listens under the name, or
+    ///   on Android and Windows, where any process may take a name, another
+    ///   process holds it;
+    /// - [`ErrorKind::PermissionDenied`] on iOS, where [`crate::setup`] was given
+    ///   no folder;
+    /// - [`ErrorKind::Unsupported`] where [`Capability::HandOverDevice`] is not
+    ///   supported.
+    ///
+    /// It fails too where the process may not listen there, as a helper without
+    /// the system's account on Linux and macOS may not: that one listens with
+    /// [`Handover::listen_at`].
     ///
     /// # Examples
     ///
@@ -182,34 +161,37 @@ impl Handover {
     }
 
     /// Listens at `path` for a process of the account `account`, which alone
-    /// may open it, given as [`Handover::listen`] takes it: for a helper
-    /// that has no place under a name, as one without the system's account
-    /// on Linux and macOS.
+    /// may open it: for a helper that has no place under a name, as one without
+    /// the system's account on Linux and macOS.
     ///
-    /// A helper without the system's account names its own account, and a
-    /// path in a folder of its own. On Windows the path names the pipe
-    /// `\\.\pipe\nethertun-` and its file name, so two paths with one file
-    /// name name one pipe. A socket left at `path` by an earlier run that
-    /// ended is replaced; one a helper still listens at, and anything else
-    /// there, is not. On Linux and macOS the helper holds a lock while it
-    /// listens, in a file beside the socket named for it with a dot before
-    /// and `.lock` after, which stays when it is done. Only the path's own
-    /// folder is checked, not those above it: put the path in a folder no
-    /// other account may change at any level, since one who may rename a
-    /// folder above it can put another socket in the helper's place.
+    /// A helper without the system's account names its own account, and a path
+    /// in a folder of its own. The account is given as [`Handover::listen`]
+    /// takes it.
+    ///
+    /// - **Keep the folders above it safe.** Only the path's own folder is
+    ///   checked. Put it where no other account may change any folder above it,
+    ///   since one who may rename such a folder can put another socket in the
+    ///   helper's place.
+    /// - **What is at the path.** A socket left there by an earlier run that ended
+    ///   is replaced. One a helper still listens at, and anything else, is not.
+    /// - **A lock file.** On Linux and macOS the helper holds a lock while it
+    ///   listens, in a file beside the socket named for it with a dot before and
+    ///   `.lock` after, which stays when it is done.
+    /// - **On Windows** the path names the pipe `\\.\pipe\nethertun-` and its file
+    ///   name, so two paths with one file name name one pipe.
     ///
     /// # Errors
     ///
-    /// Fails where the account is unknown or the path cannot be used; with
-    /// [`ErrorKind::NameInUse`] where another helper listens at the path, or
-    /// on Windows, another process holds the pipe it names;
-    /// with
-    /// [`ErrorKind::InvalidInput`] where the path's folder belongs to
-    /// another account, or its group or others may write it, and
-    /// where a helper without the system's account names another account
-    /// than its own or a folder that is not its own; and with
-    /// [`ErrorKind::Unsupported`] where [`Capability::HandOverDevice`] is not
-    /// supported.
+    /// Fails where the account is unknown or the path cannot be used, and with:
+    ///
+    /// - [`ErrorKind::NameInUse`] where another helper listens at the path, or on
+    ///   Windows, another process holds the pipe it names;
+    /// - [`ErrorKind::InvalidInput`] where the path's folder belongs to another
+    ///   account, or its group or others may write it, and where a helper
+    ///   without the system's account names another account than its own or a
+    ///   folder that is not its own;
+    /// - [`ErrorKind::Unsupported`] where [`Capability::HandOverDevice`] is not
+    ///   supported.
     ///
     /// # Examples
     ///
@@ -242,34 +224,37 @@ impl Handover {
     /// Waits at most `timeout` for the account's process, sends it `device`,
     /// and returns once the engine closes its device, on every system.
     ///
-    /// A process of another account that connects is refused. The helper
-    /// keeps the interface while `send` runs, so call it on a thread of its
-    /// own and drop the interface once it returns; [`Handover::stop`] ends it
-    /// sooner. Where Linux passes the descriptor itself, the
-    /// engine keeps it after a stop, and shares the open file with the
-    /// helper: whether it blocks, as [`Device::set_nonblocking`] sets it,
-    /// is one setting for both, so only one of them reads it. On other
-    /// systems, and on Linux for an emulated TAP interface or a device
-    /// that takes routes from advertisements, the helper relays packets
-    /// or frames. A full device can lose a packet. The relay ends with the send,
-    /// and the engine's reads then fail with [`ErrorKind::Gone`]. A relay
-    /// is the device's only reader while it runs: the helper reads the
-    /// device no more meanwhile, or the packets split between the two.
+    /// Call it on a thread of its own, and drop the interface once it returns.
+    /// [`Handover::stop`] ends it sooner. A process of another account that
+    /// connects is refused.
+    ///
+    /// **Let the engine alone read the device meanwhile**, or the packets split
+    /// between the two. What the engine holds depends on the system:
+    ///
+    /// - **On Linux**, the device's own descriptor. The engine keeps it after a
+    ///   stop, and shares the open file with the helper: whether it blocks, as
+    ///   [`Device::set_nonblocking`] sets it, is one setting for both.
+    /// - **On other systems**, and on Linux for an emulated TAP interface or a
+    ///   device that takes routes from advertisements, one end of a relay. A
+    ///   full device can lose a packet. The relay ends with the send, and the
+    ///   engine's reads then fail with [`ErrorKind::Gone`].
     ///
     /// # Errors
     ///
-    /// Fails with [`ErrorKind::TimedOut`] where no process of the account
-    /// comes in time; with [`ErrorKind::Refused`] where another send of
-    /// this handover runs, on another thread; with [`ErrorKind::Stopped`]
-    /// where the handover was
-    /// stopped before one came or before this call; where the system
-    /// refuses to carry a packet or frame of the relay for its length, as
-    /// one whose largest socket buffer an administrator lowered below it
-    /// does, which ends the relay; where the device cannot
-    /// be handed on, or the system refuses the thread of a relay, whose
-    /// engine then finds its device closed; and with
-    /// [`ErrorKind::Unsupported`] where [`Capability::HandOverDevice`] is not
-    /// supported.
+    /// Fails where the device cannot be handed on, and with:
+    ///
+    /// - [`ErrorKind::TimedOut`] where no process of the account comes in time;
+    /// - [`ErrorKind::Refused`] where another send of this handover runs, on
+    ///   another thread;
+    /// - [`ErrorKind::Stopped`] where the handover was stopped before a process
+    ///   came or before this call;
+    /// - [`ErrorKind::Unsupported`] where [`Capability::HandOverDevice`] is not
+    ///   supported.
+    ///
+    /// A relay also fails where the system refuses its thread, whose engine then
+    /// finds its device closed, or refuses to carry a packet or frame for its
+    /// length, as one does whose largest socket buffer an administrator lowered
+    /// below it.
     ///
     /// # Examples
     ///
@@ -348,13 +333,15 @@ impl Handover {
     ///
     /// # Errors
     ///
-    /// Fails with [`ErrorKind::InvalidInput`] for a name that is not valid;
-    /// where no helper listens; with [`ErrorKind::TimedOut`] where nothing
-    /// comes in time; where what comes is not a device the crate knows; with
-    /// [`ErrorKind::PermissionDenied`] where the process listening there is
-    /// not one a helper may be, or on iOS where [`crate::setup`] was given no
-    /// folder; and with [`ErrorKind::Unsupported`] where
-    /// [`Capability::HandOverDevice`] is not supported.
+    /// Fails where no helper listens, where what comes is not a device the crate
+    /// knows, and with:
+    ///
+    /// - [`ErrorKind::InvalidInput`] for a name that is not valid;
+    /// - [`ErrorKind::TimedOut`] where nothing comes in time;
+    /// - [`ErrorKind::PermissionDenied`] where the process listening there is not
+    ///   one a helper may be, or on iOS where [`crate::setup`] was given no folder;
+    /// - [`ErrorKind::Unsupported`] where [`Capability::HandOverDevice`] is not
+    ///   supported.
     ///
     /// # Examples
     ///
@@ -387,16 +374,18 @@ impl Handover {
     ///
     /// # Errors
     ///
-    /// Fails where no helper listens, with [`ErrorKind::TimedOut`] where
-    /// nothing comes in time, where what comes is not a device the crate
-    /// knows; with [`ErrorKind::InvalidInput`] where the path's folder, on
-    /// Linux, macOS, Android or iOS, belongs to neither the system's account nor
-    /// this process's, or its group or others may write it, as
-    /// [`Handover::listen_at`] refuses it; with
-    /// [`ErrorKind::PermissionDenied`] where the process
-    /// listening at `path` is not one a helper may be; and with
-    /// [`ErrorKind::Unsupported`] where [`Capability::HandOverDevice`] is not
-    /// supported.
+    /// Fails where no helper listens, where what comes is not a device the crate
+    /// knows, and with:
+    ///
+    /// - [`ErrorKind::TimedOut`] where nothing comes in time;
+    /// - [`ErrorKind::InvalidInput`] where the path's folder, on Linux, macOS,
+    ///   Android or iOS, belongs to neither the system's account nor this
+    ///   process's, or its group or others may write it, as
+    ///   [`Handover::listen_at`] refuses it;
+    /// - [`ErrorKind::PermissionDenied`] where the process listening at `path` is
+    ///   not one a helper may be;
+    /// - [`ErrorKind::Unsupported`] where [`Capability::HandOverDevice`] is not
+    ///   supported.
     ///
     /// # Examples
     ///

@@ -1011,15 +1011,15 @@ impl Device {
     /// the next [`Device::read`] will not wait: one is there, or the
     /// device has failed and the read says how.
     ///
-    /// It never waits past `timeout`, and a `timeout` of zero never waits.
-    /// A packet the crate handles itself gives a read nothing: one that
-    /// breaks a route's MTU, answered or dropped where the crate holds to
-    /// route MTUs, or one an emulated TAP interface holds until its next
-    /// hop answers. Where the crate does either, this takes each packet the
-    /// system sends while it waits, without waiting for one, so that it
-    /// returns `true` only for one the read will give, and keeps that one
-    /// for the read. With more than one reader, another may still take it
-    /// before the read.
+    /// It never waits past `timeout`, and a `timeout` of zero never waits. With
+    /// more than one reader, another may still take the packet before the read.
+    ///
+    /// Some packets the crate handles itself, and they give a read nothing: one
+    /// that breaks a route's MTU, answered or dropped where the crate holds to
+    /// route MTUs, or one an emulated TAP interface holds until its next hop
+    /// answers. Where the crate does either, this takes each packet the system
+    /// sends while it waits. It returns `true` only for one the read will give,
+    /// and keeps that one for the read.
     ///
     /// # Errors
     ///
@@ -1030,16 +1030,19 @@ impl Device {
     }
 
     /// Returns [`Poll::Ready`](std::task::Poll::Ready) where the next
-    /// [`Device::read`] will not wait, as [`Device::readable`] does, and
-    /// otherwise has the task of `cx` woken once it will not: the device's
-    /// side of an async read, the same on every system and with any
-    /// runtime.
+    /// [`Device::read`] will not wait, and otherwise has the task of `cx` woken
+    /// once it will not.
     ///
-    /// A task that is woken looks again, and reads where this returns
-    /// `Ready`. One task at a time waits on a device: a later call takes
-    /// the place of an earlier one's waker. With the device non-blocking, a
-    /// read that another reader beat to the packet fails with
-    /// [`ErrorKind::WouldBlock`], and the task waits again.
+    /// This is the device's side of an async read, the same on every system and
+    /// with any runtime. It looks as [`Device::readable`] does.
+    ///
+    /// - **A task that is woken** looks again, and reads where this returns
+    ///   `Ready`.
+    /// - **One task at a time** waits on a device: a later call takes the place
+    ///   of an earlier one's waker.
+    /// - **Make the device non-blocking.** A read that another reader beat to the
+    ///   packet then fails with [`ErrorKind::WouldBlock`], and the task waits
+    ///   again.
     ///
     /// # Errors
     ///
@@ -1131,15 +1134,17 @@ impl Device {
     /// it would wait. A route change from an advertisement still waits
     /// for the system, as [`Device::write`] describes.
     ///
-    /// Where the crate reads the packets for the program, as for an
-    /// emulated TAP interface or a route's MTU it holds to, the system's
-    /// descriptor is non-blocking whatever this sets, and this sets the
-    /// mode the crate keeps. On Unix the mode belongs to the open file,
-    /// which every duplicate of the descriptor shares: a phone's tunnel
-    /// device is the system's or the provider's own descriptor, duplicated,
-    /// so the crate makes it non-blocking for them too, from the device's
-    /// making on, and leaves it so once the device drops. Android hands an
-    /// app its tunnel non-blocking already.
+    /// The system's own descriptor may differ from what this sets:
+    ///
+    /// - **Where the crate reads the packets for the program**, as for an
+    ///   emulated TAP interface or a route's MTU it holds to, the descriptor is
+    ///   always non-blocking, and this sets the mode the crate keeps.
+    /// - **On Unix** the mode belongs to the open file, which every duplicate of
+    ///   the descriptor shares.
+    /// - **In a phone's tunnel** the device duplicates the system's or the
+    ///   provider's own descriptor. The crate makes it non-blocking for them
+    ///   too, from the device's making on, and leaves it so once the device
+    ///   drops. Android hands an app its tunnel non-blocking already.
     ///
     /// # Errors
     ///

@@ -1,6 +1,7 @@
-//! Linux's routing rules (`ip-rule(8)`), which pick the routing table a
-//! packet's route is looked up in. Other systems have none, and fail
-//! with [`crate::ErrorKind::Unsupported`].
+//! Linux's routing rules, which pick the table a packet's route comes from.
+//!
+//! They are those of `ip-rule(8)`. Other systems have none, and fail with
+//! [`crate::ErrorKind::Unsupported`].
 
 use crate::error::{Error, ErrorKind, Result};
 use crate::sys;
@@ -21,10 +22,12 @@ fn supported() -> Result<()> {
     }
 }
 
-/// A routing rule: at its priority, look the route up in its table, for
-/// the packets of some user IDs where it names them, or of every other user
-/// where it is inverted, and take no route of a prefix that short or
-/// shorter from the table where it suppresses one.
+/// A routing rule: at its priority, look the route up in its table.
+///
+/// - **Whose packets.** It serves those of some user IDs where it names them, of
+///   every other user where it is inverted, and otherwise all.
+/// - **What it passes over.** Where it suppresses a prefix length, it takes no
+///   route of a prefix that short or shorter from the table.
 ///
 /// # Examples
 ///
@@ -209,13 +212,14 @@ impl Rule {
 ///
 /// # Errors
 ///
-/// Fails with [`crate::ErrorKind::InvalidInput`] for a rule that looks in
-/// table 0 or in one of the tables `0x5654_0000` to `0x5657_ffff`, the
-/// crate's own, on every system and before anything else; with
-/// [`crate::ErrorKind::Refused`] where the system holds a rule it takes
-/// for this one that differs from it, such as its inverted form; where the
-/// system refuses it; and with [`crate::ErrorKind::Unsupported`] on a
-/// system other than Linux.
+/// Fails where the system refuses the rule, and with:
+///
+/// - [`crate::ErrorKind::InvalidInput`], on every system and before anything
+///   else, for a rule that looks in table 0 or in one of the crate's own,
+///   `0x5654_0000` to `0x5657_ffff`;
+/// - [`crate::ErrorKind::Refused`] where the system holds a rule it takes for
+///   this one that differs from it, such as its inverted form;
+/// - [`crate::ErrorKind::Unsupported`] on a system other than Linux.
 ///
 /// # Examples
 ///

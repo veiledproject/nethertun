@@ -79,21 +79,23 @@ impl<'a> Setup<'a> {
     /// binary, such as with `include_bytes!`, rather than one beside the
     /// program.
     ///
-    /// Windows makes TUN interfaces with Wintun: [`setup`] writes the library,
-    /// as an administrator, to a folder of Program Files that only
-    /// administrators may write, named after its SHA-256; the crate checks
-    /// its hash before loading it by that path alone. A program that gives
-    /// none uses the `wintun.dll` beside it or in the system's folder.
-    /// Call [`setup`] before the first TUN or emulated TAP interface.
-    /// Windows keeps the first library loaded for the life of the process.
-    /// Giving the same embedded bytes again succeeds. Switching to another
-    /// copy, even from a DLL beside the program, fails with
-    /// [`crate::ErrorKind::Refused`]. Every other system ignores it.
+    /// Windows makes TUN interfaces with Wintun. A program that gives no library
+    /// here uses the `wintun.dll` beside it or in the system's folder. Every
+    /// other system ignores it.
     ///
-    /// The crate installs and loads what it is given with an
-    /// administrator's rights, so `dll` must come from the program's own
-    /// build, such as through `include_bytes!`, and never from a file
-    /// another account may write, such as one in the working directory.
+    /// - **Only from your own build.** The crate installs and loads what it is
+    ///   given with an administrator's rights, so never take `dll` from a file
+    ///   another account may write, such as one in the working directory.
+    /// - **Before the first interface.** Call [`setup`] before the first TUN or
+    ///   emulated TAP interface.
+    /// - **Where it goes.** As an administrator, [`setup`] writes the library to a
+    ///   folder of Program Files that only administrators may write, named after
+    ///   its SHA-256. The crate checks its hash before loading it by that path
+    ///   alone.
+    /// - **One copy for the process.** Windows keeps the first library loaded.
+    ///   Giving the same bytes again succeeds. Switching to another copy, even
+    ///   from a DLL beside the program, fails with
+    ///   [`crate::ErrorKind::Refused`].
     ///
     /// # Examples
     ///
@@ -121,23 +123,22 @@ impl<'a> Setup<'a> {
     /// app's `VpnService`, and on iOS, and in a Network Extension on macOS,
     /// its `NEPacketTunnelProvider`.
     ///
-    /// The interfaces the program makes from then on are that tunnel: the
-    /// crate builds the system's own settings from each description and takes
-    /// the tunnel's device. On Android the crate also reads the system's
-    /// interfaces and routes, and binds sockets, through the app's context,
-    /// which it takes from the service. A tunnel of another system is
-    /// ignored. The setup keeps the tunnel, and with it the crate's own
-    /// reference to what the system handed the app, until a later
-    /// [`setup`] replaces or clears it.
+    /// The interfaces the program makes from then on are that tunnel: the crate
+    /// builds the system's own settings from each description and takes the
+    /// tunnel's device. A tunnel of another system is ignored.
     ///
-    /// The tunnel's descriptor, which the device duplicates, is made
-    /// non-blocking for every holder, as [`crate::Device::set_nonblocking`]
-    /// says.
-    ///
-    /// A tunnel needs an address: Android establishes none without one, and
-    /// a packet tunnel takes routes of an IP version only beside an address
-    /// of that version, so a description without one fails with
-    /// [`crate::ErrorKind::InvalidInput`] there.
+    /// - **Give it an address.** Android establishes no tunnel without one, and
+    ///   a packet tunnel takes routes of an IP version only beside an address of
+    ///   that version. A description without one fails with
+    ///   [`crate::ErrorKind::InvalidInput`] there.
+    /// - **On Android** the crate also reads the system's interfaces and routes,
+    ///   and binds sockets, through the app's context, which it takes from the
+    ///   service.
+    /// - **How long it is kept.** The setup keeps the tunnel, and with it the
+    ///   crate's own reference to what the system handed the app, until a later
+    ///   [`setup`] replaces or clears it.
+    /// - **Its descriptor**, which the device duplicates, is made non-blocking
+    ///   for every holder, as [`crate::Device::set_nonblocking`] says.
     ///
     /// # Examples
     ///
@@ -199,16 +200,17 @@ impl<'a> Setup<'a> {
     /// [`crate::Handover::receive`] meet by name on iOS: the folder of an
     /// app group, which an app and its extension alone share.
     ///
-    /// Give the same folder in both processes: the path that
-    /// `containerURL(forSecurityApplicationGroupIdentifier:)` returns, or a
-    /// folder in it whose path is at most 86 bytes long, as a socket's path
-    /// may hold no more with the name. Every app on iOS runs as one user,
-    /// `mobile`, so it is the group's folder that keeps other apps out:
-    /// give no folder that others reach. Listen in the packet tunnel
-    /// provider and receive in the app: a listening helper holds a file
-    /// lock in the folder, and iOS ends an app that it suspends while the
-    /// app holds one in a group's folder. Every other system ignores it, and
-    /// meets where [`crate::Handover`] says.
+    /// Every other system ignores it, and meets where [`crate::Handover`] says.
+    ///
+    /// - **The same in both processes.** Give the path that
+    ///   `containerURL(forSecurityApplicationGroupIdentifier:)` returns, or a
+    ///   folder in it whose path is at most 86 bytes long, as a socket's path
+    ///   may hold no more with the name.
+    /// - **No folder that others reach.** Every app on iOS runs as one user,
+    ///   `mobile`, so it is the group's folder that keeps other apps out.
+    /// - **Listen in the packet tunnel provider, and receive in the app.** A
+    ///   listening helper holds a file lock in the folder, and iOS ends an app
+    ///   that it suspends while the app holds one in a group's folder.
     ///
     /// # Examples
     ///
@@ -246,17 +248,19 @@ impl fmt::Debug for Setup<'_> {
 /// Call it once at the start, before the program makes an interface or, on
 /// Android, reads the system's routes. What it sets is the process's: the
 /// application calls it, never a library that uses the crate inside one.
+///
 /// A later call replaces the tunnel an earlier one gave, as when Android
 /// starts the app's `VpnService` anew in the same process, or takes it away
-/// with [`Setup::without_system_tunnel`]; interfaces already made keep
+/// with [`Setup::without_system_tunnel`]. Interfaces already made keep
 /// theirs. What the `Setup` does not give stays as it was.
 ///
 /// # Errors
 ///
-/// On Windows the library may be invalid, the process may lack permission
-/// to write its folder or a different copy may already be loaded. On
-/// Android the app's `VpnService` may give no context, leaving the tunnel
-/// as it was, so that the call can be made again.
+/// - **On Windows**, the library may be invalid, the process may lack
+///   permission to write its folder, or a different copy may already be
+///   loaded.
+/// - **On Android**, the app's `VpnService` may give no context. The tunnel
+///   stays as it was, so the call can be made again.
 ///
 /// # Examples
 ///

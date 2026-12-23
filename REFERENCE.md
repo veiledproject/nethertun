@@ -1,8 +1,11 @@
 # Reference
 
 This document says in detail what Nethertun does on each system, which
-conditions apply and what fails. Read the [README](README.md) for what
-the crate is, and the [guide](GUIDE.md) for how to use it, with code.
+conditions apply and what fails. Read the
+[README](https://github.com/veiledproject/nethertun#readme) for what the
+crate is, and the
+[guide](https://github.com/veiledproject/nethertun/blob/main/GUIDE.md) for
+how to use it, with code.
 
 - [Descriptions and changes](#descriptions-and-changes)
 - [Tags and cleanup after a crash](#tags-and-cleanup-after-a-crash)
@@ -13,6 +16,7 @@ the crate is, and the [guide](GUIDE.md) for how to use it, with code.
 - [Forwarding](#forwarding)
 - [Router advertisements](#router-advertisements)
 - [Handing a device on](#handing-a-device-on)
+- [Threads and sockets](#threads-and-sockets)
 - [TAP interfaces](#tap-interfaces)
 - [Linux](#linux)
 - [macOS](#macos)
@@ -40,18 +44,19 @@ one, doing only what differs.
   limit is exceeded, build a new description: the crate refuses the whole
   change, even after a later removal.
 
-`route::add`, `route::replace` and `route::remove` run one at a time in a
-process. A description that names a route the program added beside it
-under another tag fails with `Refused`. On Linux, remove a separately
-added route before changing its tag, MTU or on-link setting. Otherwise
-the kernel may keep both copies, so Nethertun refuses the change.
+### Routes added beside the description
 
-On Linux, macOS and Windows, a change of routes, a removal included,
-waits at most 5 s for another process's change to end, and then fails
-with `TimedOut`. On macOS and Windows a removal of a route the process
-holds nothing of waits for no other process.
-
-On every system Nethertun opens no socket that reaches a network.
+- `route::add`, `route::replace` and `route::remove` run one at a time in a
+  process.
+- **Another tag.** A description that names a route the program added beside it
+  under another tag fails with `Refused`.
+- **On Linux**, remove a separately added route before changing its tag, MTU or
+  on-link setting. Otherwise the kernel may keep both copies, so Nethertun
+  refuses the change.
+- **Other processes.** On Linux, macOS and Windows, a change of routes, a
+  removal included, waits at most 5 s for another process's change to end, and
+  then fails with `TimedOut`. On macOS and Windows a removal of a route the
+  process holds nothing of waits for no other process.
 
 ## Tags and cleanup after a crash
 
@@ -59,11 +64,14 @@ Routes carry the program's `Tag`, and the next run with the same tag
 removes what a run that was killed left behind.
 
 - On the desktop systems, which keep a record of it, one running process
-  at a time holds a tag. A second process with it fails rather than
-  remove the first one's routes.
-- A process takes the tag at its first tagged call, removals included,
-  once the call's arguments pass their checks and the system supports
-  what it asks, before anything else.
+  at a time holds a tag. A second process with it fails with `Refused`
+  rather than remove the first one's routes. The tag is free again when
+  the process ends, however it ends.
+- A process takes the tag at its first tagged call, removals included, once
+  the call's arguments pass their checks and the system supports what it asks.
+- That call first removes everything an earlier run left under the tag, not
+  only what the call names. If it then fails, or finds nothing to do, it has
+  still taken the tag.
 - On Windows the resolvers a killed run left outlast a restart of the
   machine, and without a tag nothing removes them.
 
@@ -91,17 +99,16 @@ leaves the record in place.
 - **One tag, two namespaces.** A tag held in one network namespace is free
   in another.
 - **Shared networks.** Let the processes of one network namespace share
-  `/run/nethertun` and a process namespace. The crate cannot see a
-  process of another process namespace, as of another container, and
-  takes one that set an interface's resolvers as running while the
-  system has the interface. The next run with the same tag takes them
-  back, so give a tag to a program that sets resolvers in a container
-  that shares the machine's network.
-- **Before Linux 5.14** the kernel does not tell a network namespace
-  from an earlier one that had its number. There, a run with a tag that
-  cannot see that it is in the machine's own, as in a container, removes
-  the routes and rules a killed run left, and leaves the addresses and
-  the forwarding it set.
+  `/run/nethertun` and a process namespace. The crate cannot see a process of
+  another process namespace, as of another container.
+- **Resolvers in a container that shares the machine's network.** Give the
+  program a tag. Where the crate cannot see the process that set an interface's
+  resolvers, it takes it as running while the system has the interface, and only
+  the next run with the same tag takes them back.
+- **Before Linux 5.14** the kernel does not tell a network namespace from an
+  earlier one that had its number. A run that cannot see that it is in the
+  machine's own, as in a container, then removes the routes and rules a killed
+  run left, and leaves the addresses and the forwarding.
 
 ## Routes
 
@@ -142,11 +149,10 @@ On macOS and Windows each process publishes the routes it holds. Where
 those of the programs that run cannot all be read, a change that needs
 them fails rather than take another's route for the system's.
 
-On Linux the kernel makes one multipath route of two IPv6 routes through
-gateways with the same metric. Nethertun gives each of its own IPv6
-routes a metric of its own, but a route another program adds later with
-the metric of one of Nethertun's can still join it. A change of that
-interface then fails with `Mismatch`.
+**IPv6 routes on Linux.** The kernel makes one multipath route of two through
+gateways with the same metric. Nethertun gives each of its own a metric of its
+own. A route another program adds later with that metric can still join it, and a
+change of that interface then fails with `Mismatch`.
 
 ### Route MTUs
 
@@ -245,11 +251,11 @@ reads those for some domains alone on Linux, macOS and Windows.
 ### systemd-resolved
 
 Nethertun puts back the link's lists of servers and domains and its DNS
-default-route setting, each only where the link still holds what
-Nethertun set. If another program changed those settings, `apply` cannot
-change the resolvers and a set cannot move between links. Both fail with
-`Refused`. Take the sets back with `resolver::remove`, waiting sets
-first.
+default-route setting, each only where the link still holds what Nethertun set.
+
+If another program changed those settings, `apply` cannot change the resolvers
+and a set cannot move between links: both fail with `Refused`. Take the sets
+back with `resolver::remove`, waiting sets first.
 
 ### `/etc/resolv.conf`
 
@@ -281,11 +287,15 @@ namespace. In another, such as one of `ip netns` or a container that
 shares the machine's files, setting resolvers fails with `Unsupported`,
 and `supported` says so.
 
-Nethertun tells the machine's own by its first process, or by systemd's
-sockets where it may not read that process. Where it may not and systemd
-does not run, it takes the process to be in the machine's own. A
-container's first process is its own, so a container with a network of
-its own sets the resolvers of its own `/etc/resolv.conf`.
+How Nethertun tells the machine's own namespace:
+
+1. by the machine's first process;
+2. by systemd's sockets, where it may not read that process;
+3. where systemd does not run either, it takes the process to be in the
+   machine's own.
+
+A container's first process is its own, so a container with a network of its own
+sets the resolvers of its own `/etc/resolv.conf`.
 
 ## Addresses of other interfaces
 
@@ -378,13 +388,33 @@ listens for it:
 
 | System | Place |
 |--------|-------|
-| Linux, macOS | A folder of its own that only root may write |
-| Android | An abstract socket |
-| Windows | A named pipe |
-| iOS | The folder of the app group that the program names |
+| Linux | A socket in `/run/nethertun-handover`, which only root may write |
+| macOS | A socket in `/var/db/nethertun-handover`, which only root may write |
+| Android | An abstract socket, which no file holds |
+| Windows | The named pipe `\\.\pipe\nethertun-` and the name |
+| iOS | A socket in the folder of the app group that the program names |
+
+On Linux and macOS both sides refuse such a folder where another account
+made it or may write it. On Windows the pipe belongs to the
+administrators, and the engine refuses one that does not.
 
 A helper without root hands over to its own account, at a path in a
-folder of its own.
+folder of its own:
+
+- **Whose folder.** It belongs to root or to the helper. A folder of root's
+  serves only a helper running as root.
+- **Who may write it.** Only its owner. Both sides refuse a folder its group or
+  others may write, with the sticky bit or without, so `/tmp` serves no helper:
+  anyone else who may write there could put a socket in the helper's place.
+- **Its mode.** Make it with mode 0700. One made with the process's mask is
+  often open to its group.
+- **The folders above it** are not checked. Put the path where no other
+  account may change any of them, since one who may rename a folder above
+  it can put another socket there.
+- **On Android** an app's own folder may be open to its group, since the
+  system keeps every other app out of it.
+- **On Windows** a path names the pipe of its file name, so two paths with
+  one file name name one pipe.
 
 ### Whom the engine trusts
 
@@ -408,20 +438,50 @@ On Linux the device's descriptor passes over a Unix socket:
 - The interface goes when the helper's interface drops, even where the
   engine still holds the descriptor or made the interface persistent.
 - After a helper that was killed, the engine keeps the interface while it
-  holds the descriptor.
+  holds the descriptor, and may make the interface persistent.
 
 In the other cases the helper relays the packets behind the same calls:
 
 - where Nethertun does work in the device, for an emulated TAP interface,
   route MTUs, or advertisements the interface ignores or takes routes
   alone from;
-- on macOS;
+- on macOS, where whoever holds a native TAP interface's BPF device could
+  bind it to any interface;
 - on iOS, between an app and its extension;
 - on Android, between the processes of one app;
 - on Windows, where Wintun lets no session be handed on.
 
 A relay is the device's only reader while it runs. A full device can drop
-a relayed packet.
+a relayed packet. What the engine writes reaches the interface as the
+helper's own writes would: where the interface takes routes from router
+advertisements, the engine's give it routes, at most 256 of the shortest
+prefix allowed.
+
+## Threads and sockets
+
+Every handle is `Send` and `Sync`, and is shared between threads by
+reference. Changes to an interface are made one at a time, and two reads
+at once each take a different packet. A `route::Watch` and a `Handover`
+can be waited on from another thread than the one that made them.
+
+Nethertun starts a few threads of its own, each only while it has work:
+
+- one that wakes async tasks;
+- those that follow the system's routes, where a route waits behind them
+  or a route taken from an advertisement ends;
+- those of a handover's relay, and of the output of a system program;
+- on Windows, one that gives a TAP adapter its settings again after
+  Windows restarted it, and one that restarts it for a new MAC.
+
+It opens no socket that reaches a network:
+
+- **On Linux**, it sets up networking through the TUN device and netlink
+  sockets to the kernel alone.
+- **Elsewhere**, it also uses unbound sockets that carry a request to the
+  kernel, such as a setting of an interface, and never a packet.
+- **A handover** adds a socket on the machine alone between the helper and
+  the engine: a Unix socket, and a pair of them for a relay, or a named
+  pipe on Windows.
 
 ## TAP interfaces
 
@@ -485,11 +545,15 @@ that makes the first. Use a process for each network namespace to change.
 
 ## macOS
 
-A TUN interface is a utun, which macOS names itself, and a native TAP
-interface is a pair of `feth` interfaces, read and written through BPF.
-Routes go through the routing socket, and addresses, the MTU and the MAC
-through `ifconfig`. macOS has no routing tables, so a description that
-names one fails there and says why.
+| Part | What Nethertun uses |
+|------|---------------------|
+| TUN interfaces | A utun, which macOS names itself |
+| Native TAP interfaces | A pair of `feth` interfaces, read and written through BPF |
+| Routes | The routing socket |
+| Addresses, the MTU and the MAC | `ifconfig` |
+
+macOS has no routing tables, so a description that names one fails there and
+says why.
 
 A route changes only the rows of the routing table that Nethertun put
 there, and what it cannot hold fails before anything changes:
@@ -541,11 +605,13 @@ Under x64 emulation on Windows on Arm, Wintun 0.14.1 runs a native helper
 during cleanup. A child that inherits the helper's pipe handles and opens
 Wintun can wait indefinitely for its parent.
 
-After creating or closing an adapter, Nethertun waits up to one second
-for signs of cleanup to clear. This cannot cover a late worker or a child
-started by another thread during cleanup. Start children that need Wintun
-before the parent uses it, restrict handle inheritance to the handles the
-child needs, or use a native ARM64 build.
+After creating or closing an adapter, Nethertun waits up to one second for signs
+of cleanup to clear. This cannot cover a late worker or a child started by
+another thread during cleanup. To be safe, do one of these:
+
+- start children that need Wintun before the parent uses it;
+- let a child inherit only the handles it needs;
+- use a native ARM64 build.
 
 ### Native TAP interfaces
 
@@ -570,12 +636,16 @@ device, on creation as well as later:
   leaves it down fails the check of the settings.
 - A connection does not guarantee delivery of a frame.
 
-When Windows itself restarts the adapter, as `Restart-NetAdapter` does,
-the program's device goes on. Nethertun opens the adapter again and gives
-it the addresses, routes, MTU and resolvers of the description. A call
-that waits for the device fails only once the adapter has stayed away for
-45 s. An adapter in a bridge has no addresses of its own, since Windows
-gives them to the bridge.
+When Windows itself restarts the adapter, as `Restart-NetAdapter` does, the
+program's device goes on:
+
+- Nethertun opens the adapter again and gives it the addresses, routes, MTU and
+  resolvers of the description.
+- A call that waits for the device fails only once the adapter has stayed away
+  for 45 s.
+
+An adapter in a bridge has no addresses of its own, since Windows gives them to
+the bridge.
 
 ### Names and writes
 
@@ -595,17 +665,15 @@ earlier write still waits for the driver.
 
 ### Routes on Windows
 
-- **Routes that were there.** A route the system or another program held
-  already when the program
-  added the same route stays: the system's is only forgotten when the
-  program removes its own, and another program's goes with the last
-  program that holds it. Removing a route takes away only what this
-  process added.
-- **One row, one route.** A second route on the same interface and
-  gateway, of another scope or preference, fails with `Refused`. So do a
-  preferred route on a row the system holds already, since Nethertun
-  sets no metric on the system's rows, and a route on a row a running
-  program holds in reserve or scoped.
+- **Routes that were there.** Removing a route takes away only what this
+  process added. One the system held already stays, and one another program
+  held goes with the last program that holds it.
+- **One row, one route.** These fail with `Refused`:
+  - a second route on the same interface and gateway, of another scope or
+    preference;
+  - a preferred route on a row the system holds already, since Nethertun sets no
+    metric on the system's rows;
+  - a route on a row a running program holds in reserve or scoped.
 - **Metrics.** A route in reserve takes a metric below 9500, and a
   scoped route one from 9500. Either fails with `Refused` where the
   other routes to its destination compare so high that no such metric
@@ -629,12 +697,13 @@ once at its start: `SystemTunnel::android` with the app's `VpnService`,
 or `SystemTunnel::apple` with its `NEPacketTunnelProvider`, which a
 Network Extension on macOS uses too.
 
-Nethertun then builds the system's own settings from the description,
-through JNI on Android and the Objective-C runtime on Apple's systems,
-and reads and writes the tunnel's device. The rest is the same as on any
-system: each address routes its own network into the tunnel, as an
-interface's address does elsewhere, and `Tun::create` returns once the
-system routes the app's traffic into the tunnel.
+Nethertun then builds the system's own settings from the description, through
+JNI on Android and the Objective-C runtime on Apple's systems, and reads and
+writes the tunnel's device.
+
+The rest is the same as on any system. Each address routes its own network into
+the tunnel, and `Tun::create` returns once the system routes the app's traffic
+into it.
 
 ### What a tunnel holds
 
@@ -649,6 +718,8 @@ system routes the app's traffic into the tunnel.
 - **One route to a destination.** A tunnel holds one, so a description
   that names a route in reserve beside another route to its destination
   fails with `Unsupported`.
+- **Its end.** When the interface drops, the tunnel stays the app's, with
+  the settings Nethertun gave it cleared.
 - **Route settings.** The routes' gateways, preferences and MTUs are
   kept as described, and Nethertun holds the tunnel's packets to the
   MTUs.

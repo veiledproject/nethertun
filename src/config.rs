@@ -100,17 +100,23 @@ impl Resolvers {
     /// Has the system ask these resolvers for their names over every other set
     /// the program gives for the same names, [`Preference::Preferred`].
     ///
-    /// For the same names, the system asks one set, the same on every system:
-    /// the program's preferred resolvers, then the program's without a
-    /// preference, then its own. Sets for other names stand apart, and the most
-    /// specific domain decides, as each system does. The program gives one set
-    /// of each preference for the same names: a second through another
-    /// interface fails with [`ErrorKind::Refused`], and so does a set for
-    /// other names that shares a domain with one, which would make two sets
-    /// first for that domain. The crate gives the system
-    /// the first set alone, and the next when that one goes: systemd-resolved
-    /// would ask them all at once, and Windows' policy table one of its own
-    /// choosing.
+    /// For the same names, the system asks one set, in this order on every
+    /// system:
+    ///
+    /// 1. the program's preferred resolvers;
+    /// 2. the program's resolvers without a preference;
+    /// 3. the system's own.
+    ///
+    /// Sets for other names stand apart, and the most specific domain decides,
+    /// as each system does.
+    ///
+    /// - **One set of each preference.** A second for the same names through
+    ///   another interface fails with [`ErrorKind::Refused`].
+    /// - **No shared domains.** So does a set for other names that shares a
+    ///   domain with one, which would make two sets first for that domain.
+    /// - **One set at a time.** The crate gives the system the first alone, and
+    ///   the next when that one goes: systemd-resolved would ask them all at
+    ///   once, and Windows' policy table one of its own choosing.
     #[must_use]
     pub fn preferred(mut self) -> Resolvers {
         self.preferred = true;
@@ -386,14 +392,20 @@ impl FromStr for Prefix {
 /// How a route stands against the other routes to its destination, the same on
 /// every system.
 ///
-/// Of the routes to one destination, the system takes a preferred route of the
-/// program's first, then one of the program's without a preference, then the
-/// system's own, then one of the program's in reserve; a socket bound to an
-/// interface takes that interface's route wherever it stands. A more specific
-/// route takes its destination's packets whatever the preference, as with every
-/// route. Of its routes to one destination, the program holds one of each
-/// preference and scope: a second through another interface fails with
-/// [`ErrorKind::Refused`].
+/// Of the routes to one destination, the system takes the first of these:
+///
+/// 1. the program's preferred route;
+/// 2. the program's route without a preference;
+/// 3. the system's own;
+/// 4. the program's route in reserve.
+///
+/// - **A more specific route** takes its destination's packets whatever the
+///   preference, as with every route.
+/// - **A socket bound to an interface** takes that interface's route wherever
+///   it stands.
+/// - **One of each.** The program holds one route of each preference and scope
+///   to a destination: a second through another interface fails with
+///   [`ErrorKind::Refused`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Preference {
@@ -477,15 +489,20 @@ impl Route {
     /// destination, [`Preference::Preferred`]: such as a default route through
     /// a tunnel over the uplink's.
     ///
-    /// Linux puts it in a table of the crate's own for its prefix's length,
-    /// which rules have the system look in after the main table's more specific
-    /// routes and before the rest; Windows gives it the lowest metric, and
-    /// where the interface's own metric, which Windows adds, would put it after
-    /// another route to its destination, raises that route's metric just enough
-    /// while it lives; macOS puts it in place of the route to its destination,
-    /// keeps that one scoped to its interface for the sockets bound there, and
-    /// puts it back when this one goes. Every route of a tunnel the system
-    /// hands an app is taken over the system's already.
+    /// How the crate does it on each system:
+    ///
+    /// - **Linux**: in a table of its own for the prefix's length. Rules have the
+    ///   system look there after the main table's more specific routes and
+    ///   before the rest.
+    /// - **Windows**: with the lowest metric. Windows adds the interface's own
+    ///   metric: where that would put the route after another to its
+    ///   destination, the crate raises the other's just enough while this one
+    ///   lives.
+    /// - **macOS**: in place of the route to its destination. That one stays
+    ///   scoped to its interface, for the sockets bound there, and is put back
+    ///   when this one goes.
+    /// - **Android and iOS**: a tunnel's routes all come before the system's
+    ///   already.
     #[must_use]
     pub fn preferred(mut self) -> Route {
         self.preference = Some(Preference::Preferred);
@@ -496,17 +513,21 @@ impl Route {
     /// destination is there, and for the sockets bound to its interface,
     /// [`Preference::Reserve`]: a way kept ready.
     ///
-    /// Linux and Windows give it the highest metric; macOS scopes it to its
-    /// interface while another route to its destination is there, and takes it
-    /// as the route when that one goes, by the program or the system: while the
-    /// crate holds routes there, a thread of its own watches the routing socket
-    /// for the system's changes. A tunnel the system hands an app takes every
-    /// route of its own over the system's, so the crate holds the route out of
-    /// it while the system has a route to its destination through another
-    /// interface, and puts it in when the system has none. Such a tunnel
-    /// holds one route to a destination, so a description of one that names
-    /// a route in reserve beside another route to its destination fails
-    /// with [`ErrorKind::Unsupported`].
+    /// How the crate does it on each system:
+    ///
+    /// - **Linux and Windows**: with the highest metric.
+    /// - **macOS**: scoped to its interface while another route to its
+    ///   destination is there, and as the route when that one goes. While the
+    ///   crate holds routes there, a thread of its own watches the routing
+    ///   socket for the system's changes.
+    /// - **Android and iOS**: a tunnel's routes all come before the system's, so
+    ///   the crate holds this one out of the tunnel while the system has a route
+    ///   to its destination through another interface, and puts it in when the
+    ///   system has none.
+    ///
+    /// A phone's tunnel holds one route to a destination, so a description of
+    /// one that names a route in reserve beside another route to its
+    /// destination fails with [`ErrorKind::Unsupported`].
     #[must_use]
     pub fn reserve(mut self) -> Route {
         self.preference = Some(Preference::Reserve);
@@ -538,15 +559,18 @@ impl Route {
 
     /// Puts the route in routing table `table` rather than the main one.
     ///
-    /// Only Linux has tables; elsewhere a route with one fails with
-    /// [`ErrorKind::Unsupported`], and so it does through an emulated TAP
-    /// interface, whose emulator finds a packet's next hop by its
-    /// destination alone, in one table. Table 0 names no table.
-    /// Leave the table unset for normal routing. Explicitly naming
-    /// the main (254) or local (255) table is invalid. The tables `0x5654_0000` to
-    /// `0x5657_ffff` are the crate's own, for the routes it orders by its
-    /// rules: a route in one of them fails with [`ErrorKind::InvalidInput`]
-    /// on every system, before the system is asked.
+    /// Leave the table unset for normal routing. Only Linux has tables:
+    /// elsewhere a route with one fails with [`ErrorKind::Unsupported`]. So it
+    /// does through an emulated TAP interface, whose emulator finds a packet's
+    /// next hop by its destination alone, in one table.
+    ///
+    /// These tables fail with [`ErrorKind::InvalidInput`] on every system,
+    /// before the system is asked:
+    ///
+    /// - 0, which names no table;
+    /// - 254 and 255, the main and the local table;
+    /// - `0x5654_0000` to `0x5657_ffff`, the crate's own, for the routes it
+    ///   orders by its rules.
     #[must_use]
     pub fn with_table(mut self, table: u32) -> Route {
         self.table = Some(table);
@@ -556,15 +580,19 @@ impl Route {
     /// Sets the route's MTU: the longest packet the system sends by the route,
     /// where it is smaller than the interface's MTU.
     ///
-    /// Every system holds to it the same way: a packet that may be fragmented
-    /// is sent in fragments no longer than the MTU, and the sender of one that
-    /// may not is told the MTU, with ICMP's "fragmentation needed" or ICMPv6's
-    /// "packet too big", and sends shorter ones. Linux does all of this
-    /// itself. macOS keeps the MTU with the route, and Windows and a tunnel
-    /// the system hands an app keep none: there the crate holds to it on the
-    /// routes through an interface it made; see [`crate::Capability::ChangeRouteMtus`] for
-    /// routes through any interface. The MTU is [`MIN_MTU`] to [`MAX_MTU`]
-    /// bytes, and at least 1280 for IPv6.
+    /// It is [`MIN_MTU`] to [`MAX_MTU`] bytes, and at least 1280 for IPv6. Every
+    /// system holds to it the same way:
+    ///
+    /// - A packet that may be fragmented is sent in fragments no longer than
+    ///   the MTU.
+    /// - The sender of one that may not is told the MTU, with ICMP's
+    ///   "fragmentation needed" or ICMPv6's "packet too big", and sends shorter
+    ///   ones.
+    ///
+    /// Linux does all of this itself. macOS keeps the MTU with the route, and
+    /// Windows and a phone's tunnel keep none: there the crate holds to it, on
+    /// the routes through an interface it made. For routes through any
+    /// interface, see [`crate::Capability::ChangeRouteMtus`].
     #[must_use]
     pub fn with_mtu(mut self, mtu: u32) -> Route {
         self.mtu = Some(mtu);
@@ -584,29 +612,38 @@ impl Route {
 
     /// Scopes the route to its interface: only connections bound to that
     /// interface, as [`crate::system::bind`] binds them, take it, and others do
-    /// not see it. The scope chooses the sockets that use the route, and does
-    /// not limit where a bound socket can go, which [`crate::system::bind`]
-    /// describes. macOS has such routes (`RTF_IFSCOPE`); through the primary
-    /// interface, the one of the system's first default route, sockets bound
-    /// to no interface take it too, since macOS looks their routes up on
-    /// that interface.
+    /// not see it.
     ///
-    /// Linux has none, and the crate puts the route in a table of its own for
-    /// the interface, with a rule that sends the sockets bound to it there.
-    /// Windows looks up a bound socket's routes on its interface alone, so the
-    /// crate gives the route the highest metric, and where no other route to
-    /// its destination is there, adds a copy at its destination of the route
-    /// other sockets take otherwise, which keeps them on their way; where that
-    /// route leaves by the same interface, or none covers the destination, they
-    /// take the scoped route too. In a tunnel on iOS the sockets bound to
-    /// it take the route iOS keeps for them, with or without this one, and the
-    /// crate keeps this one from every other socket. In a tunnel on Android it
-    /// is the same for IPv4, from Linux 5.7, and a scoped route of IPv6 fails
-    /// with [`ErrorKind::Unsupported`]. So does any in a tunnel of a Network
-    /// Extension on macOS, whose routes serve every socket: see
-    /// [`crate::Capability::ScopeRoutes`]. A scoped route names no table. Through an emulated TAP interface, a
-    /// scoped route fails with [`ErrorKind::Unsupported`]: the emulator
-    /// finds a packet's next hop by its destination alone, in one table.
+    /// The scope chooses the sockets that use the route, and does not limit
+    /// where a bound socket can go, which [`crate::system::bind`] describes.
+    ///
+    /// How it works on each system:
+    ///
+    /// - **Linux**: the crate puts the route in a table of its own for the
+    ///   interface, with a rule that sends the sockets bound to it there.
+    /// - **macOS** has such routes (`RTF_IFSCOPE`). Through the primary
+    ///   interface, the one of the system's first default route, sockets bound
+    ///   to no interface take it too, since macOS looks their routes up there.
+    /// - **Windows** looks up a bound socket's routes on its interface alone, so
+    ///   the crate gives the route the highest metric. Where no other route to
+    ///   its destination is there, it adds a copy of the route other sockets
+    ///   take, which keeps them on their way. Where that route leaves by the
+    ///   same interface, or none covers the destination, they take the scoped
+    ///   route too.
+    /// - **iOS**: the sockets bound to the tunnel take the route iOS keeps for
+    ///   them, with or without this one, and the crate keeps this one from every
+    ///   other socket.
+    /// - **Android**: the same as iOS for IPv4, from Linux 5.7.
+    ///
+    /// It fails with [`ErrorKind::Unsupported`]:
+    ///
+    /// - for IPv6 on Android;
+    /// - in a tunnel of a Network Extension on macOS, whose routes serve every
+    ///   socket: see [`crate::Capability::ScopeRoutes`];
+    /// - through an emulated TAP interface, whose emulator finds a packet's next
+    ///   hop by its destination alone, in one table.
+    ///
+    /// A scoped route names no table.
     #[must_use]
     pub fn with_scope(mut self) -> Route {
         self.scoped = true;
@@ -973,51 +1010,53 @@ pub(crate) fn check_address(a: Prefix) -> Result<()> {
     Ok(())
 }
 
-/// A mark on what a program adds to the system, so that a later run of
-/// the same program finds and removes what an earlier one left when it
-/// was killed.
+/// A mark on what a program adds to the system, for cleaning up after a
+/// crash.
 ///
-/// The first call of the process that names the tag takes it, once the
-/// call's arguments pass their checks and the system supports what it
-/// asks, and before it looks for the
-/// interface it names: making an interface or applying a description with
-/// the tag, and adding or removing a route, an address, a rule or
-/// resolvers, or setting forwarding, with it. That call first removes
-/// everything an earlier run left under the tag, not only what the call
-/// itself names, wherever the system keeps a record of it; a call that
-/// fails afterwards, or finds nothing to do, has still taken the tag. On
-/// Android and iOS, which keep no record, there is nothing to remove.
+/// A later run of the same program finds by it what an earlier one left when
+/// it was killed, and removes it.
 ///
-/// On Linux it is the routes' protocol number, which the kernel keeps
-/// with each route, and a run removes every route of its tag. So a tag is
-/// none of the numbers the kernel and the routing programs it names use:
-/// 0 to 4, 8 to 18 (such as router advertisements, 9, and DHCP, 16), 42,
-/// 84, 99, and 186 to 192. Pick one other programs on the machine do not use,
-/// such as one above 200.
+/// # Picking a number
 ///
-/// One running process at a time holds a tag, on the systems that keep a
-/// record of it: the first call of a second process with the tag fails
-/// with [`ErrorKind::Refused`], rather than remove what the first holds.
-/// The tag is free again when that process ends, however it ends. On Linux
-/// and macOS the record is kept in `/run/nethertun` or
-/// `/var/db/nethertun`, which must be the process's own account's: where
-/// another account made it, as root, the first call with a tag fails with
-/// [`ErrorKind::PermissionDenied`], since the process could not keep
-/// another from removing what it holds. On Linux each network namespace
-/// has records of its own in that folder, as its routes are its own: a tag
-/// held in one is free in another, and cleaning up in one touches nothing
-/// of another. Every process that uses the crate in one network namespace
-/// shares `/run/nethertun` and a process namespace, so a container that
-/// shares the host's network shares its `/run` and its processes too. A
-/// process of another process namespace cannot be seen, and one that holds
-/// an interface's resolvers there is taken to run while the system has the
-/// interface, or until the next run with its tag, which takes them back.
-/// A tag is used in one network namespace by a process, the one it makes
-/// its changes in: a call from a thread in another fails with
-/// [`ErrorKind::Refused`]. Before Linux 5.14, which gives a network
-/// namespace a number an earlier one had and no sign of it, a run that
-/// cannot see that it is in the machine's own, as in a container, leaves
-/// the addresses and the forwarding a killed run set.
+/// Pick one that no other program on the machine uses, such as one above
+/// 200, and keep it from run to run. On Linux it is the protocol number the
+/// kernel keeps with each route, and a run removes every route of its tag.
+/// So the numbers of the kernel and the routing programs are not valid
+/// tags: 0 to 4, 8 to 18 (such as router advertisements, 9, and DHCP, 16),
+/// 42, 84, 99, 186 to 192, and 255.
+///
+/// # Cleaning up
+///
+/// The process takes the tag at its first call that names it, such as
+/// making an interface or adding a route.
+///
+/// - **Everything goes at once.** That call first removes all that an
+///   earlier run left under the tag, not only what the call itself names.
+/// - **It counts even when it fails.** Once its arguments pass their checks
+///   and the system supports what it asks, the call takes the tag, whether
+///   or not it then fails or finds anything to do.
+/// - **On Android and iOS** the system keeps no record, and there is nothing
+///   to remove.
+///
+/// # One process at a time
+///
+/// On the systems that keep a record, one running process holds a tag. The
+/// first call of a second process with it fails with
+/// [`ErrorKind::Refused`], rather than remove what the first holds. The tag
+/// is free again when that process ends, however it ends.
+///
+/// # On Linux and macOS
+///
+/// The record is kept in `/run/nethertun` or `/var/db/nethertun`, which must
+/// belong to the process's own account. Where another account made it, the
+/// first call with a tag fails with [`ErrorKind::PermissionDenied`].
+///
+/// In a container or a network namespace, read [containers and namespaces
+/// on Linux](mod@crate::reference#containers-and-namespaces-on-linux) first:
+/// each network namespace has records of its own, and the processes of one
+/// must share `/run/nethertun` and a process namespace. A call with a tag
+/// from a thread in another namespace than the process's first fails with
+/// [`ErrorKind::Refused`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Tag(u8);
 
@@ -1171,10 +1210,12 @@ pub enum TapMode {
     /// [`ErrorKind::Unsupported`]: see [`crate::Capability::CreateNativeTap`].
     Native,
     /// A TAP interface the crate runs over a TUN interface, on every
-    /// system: it carries IPv4 and IPv6, answers ARP and neighbour
-    /// discovery for the system's addresses, and drops frames of any other
-    /// EtherType. The system is one host behind the program's frames, and has
-    /// a TUN interface, which cannot join a bridge of its own.
+    /// system.
+    ///
+    /// It carries IPv4 and IPv6, answers ARP and neighbour discovery for the
+    /// system's addresses, and drops frames of any other EtherType. The system is
+    /// one host behind the program's frames, and has a TUN interface, which cannot
+    /// join a bridge of its own.
     ///
     /// See [`crate::Capability::CreateEmulatedTap`].
     Emulated,

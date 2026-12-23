@@ -1,14 +1,10 @@
-//! The system's interfaces and addresses, forwarding between them, and
-//! binding a socket to one: what a program reads of the machine's network,
-//! and changes of it beside its routes.
+//! The system's interfaces, addresses and forwarding, and binding a socket.
 //!
-//! The crate chooses nothing here: it reads what the system holds, and
-//! changes only what the program asks, tagged with the program's tag.
-//!
-//! On Android the system's interfaces and addresses are read through the
-//! app's `Context`: until the app has given its tunnel to [`crate::setup`],
-//! reading them and binding a socket fail with
-//! [`ErrorKind::PermissionDenied`].
+//! - **The program chooses.** The crate reads what the system holds, and changes
+//!   only what the program asks, marked with the program's tag.
+//! - **On Android**, reading the interfaces and addresses and binding a socket
+//!   fail with [`ErrorKind::PermissionDenied`] until the app has given its tunnel
+//!   to [`crate::setup`], since the crate reads through the app's `Context`.
 
 use crate::config::Tag;
 use crate::error::{Error, ErrorKind, Result};
@@ -164,14 +160,9 @@ pub fn interfaces() -> Result<Vec<SystemInterface>> {
 /// to the uplink while a route through a gateway takes everything else.
 ///
 /// Call it before the socket connects or sends. The crate binds, and the
-/// program picks the interface. It takes Linux 5.1: before 5.7 Linux allows it
-/// to a process with `CAP_NET_RAW` alone, and from 5.7 to any, for a socket
-/// that is bound to no interface yet. On Android, where a socket keeps to one of the system's networks, it
-/// keeps to the network on the interface, and one bound to the program's own
-/// tunnel cannot be bound to another interface afterwards. A change of that
-/// tunnel's settings with [`crate::Tun::apply`] makes another interface, and a
-/// socket bound before stays with the one that went: open a new socket and
-/// bind it to what [`crate::Tun::index`] then gives.
+/// program picks the interface.
+///
+/// # Where no route leads
 ///
 /// Where no route of the interface leads to a packet's destination, the packet
 /// still leaves by no other interface. What happens instead depends on the
@@ -185,11 +176,29 @@ pub fn interfaces() -> Result<Vec<SystemInterface>> {
 /// An Android device with a kernel before Linux 5.7 lets no app hold a socket
 /// that firmly: there such a packet leaves by the network beneath the tunnel.
 ///
+/// # On Linux
+///
+/// It takes Linux 5.1. Before 5.7 Linux allows it to a process with
+/// `CAP_NET_RAW` alone, and from 5.7 to any, for a socket that is bound to no
+/// interface yet.
+///
+/// # On Android
+///
+/// - A socket keeps to one of the system's networks, so it keeps to the
+///   network on the interface.
+/// - One bound to the program's own tunnel cannot be bound to another
+///   interface afterwards.
+/// - A change of that tunnel's settings with [`crate::Tun::apply`] makes
+///   another interface, and a socket bound before stays with the one that
+///   went. Open a new socket and bind it to what [`crate::Tun::index`] then
+///   gives.
+///
 /// # Errors
 ///
-/// Fails with [`crate::ErrorKind::Gone`] where there is no such
-/// interface, where the system refuses, and with
-/// [`crate::ErrorKind::PermissionDenied`] where the process may not.
+/// Fails where the system refuses, and with:
+///
+/// - [`crate::ErrorKind::Gone`] where there is no such interface;
+/// - [`crate::ErrorKind::PermissionDenied`] where the process may not.
 ///
 /// # Examples
 ///
@@ -255,15 +264,18 @@ pub fn forwarding() -> Result<crate::Forwarding> {
 ///
 /// # Errors
 ///
-/// Fails where the system refuses; with [`ErrorKind::Mismatch`] where it
-/// does not hold it afterwards, as where it has no setting for one version,
-/// keeping what it took of the other; and with
-/// [`crate::ErrorKind::Unsupported`] where
-/// [`crate::Capability::ChangeForwarding`] is
-/// not supported. On Linux a version the system has no setting for fails
-/// with [`crate::ErrorKind::Unsupported`] where it is asked on, before
-/// anything changes. On every system, where one version or interface is
-/// refused, those the call changed before it are put back.
+/// Fails where the system refuses, and with:
+///
+/// - [`ErrorKind::Mismatch`] where the system does not hold the setting
+///   afterwards, as where it has none for one version, keeping what it took
+///   of the other;
+/// - [`crate::ErrorKind::Unsupported`] where
+///   [`crate::Capability::ChangeForwarding`] is not supported, and on Linux,
+///   before anything changes, for a version the system has no setting for
+///   where it is asked on.
+///
+/// On every system, where one version or interface is refused, those the call
+/// changed before it are put back.
 ///
 /// # Examples
 ///
@@ -402,27 +414,26 @@ fn check_records(
 /// Gives interface `interface` the address `address`, tagged `tag`: any
 /// interface, such as the uplink.
 ///
-/// One it has already is no failure, and stays the system's: neither
-/// [`remove_address`] nor the next run with the tag takes it away. With a
-/// tag, the next run with it takes an address this call made away, after a
-/// run that was killed.
+/// - **With a tag**, the next run with it takes away an address this call made,
+///   after a run that was killed.
+/// - **An address the interface has already** is no failure, and stays the
+///   system's: neither [`remove_address`] nor the next run with the tag takes
+///   it away.
 ///
 /// # Errors
 ///
-/// On macOS and Windows, if the address went outside the crate, adding
-/// it under another tag or without one gives [`ErrorKind::Refused`]
-/// while the old record remains, even if its process has exited.
-/// Call [`remove_address`] with the old tag first.
+/// Fails where the system refuses the address or does not hold it afterwards,
+/// taking away an address this call made, and with:
 ///
-/// Fails with [`crate::ErrorKind::InvalidInput`], before anything else,
-/// for an address no interface may have: an unspecified, multicast or
-/// broadcast address, or a prefix of 0 bits; with
-/// [`crate::ErrorKind::Gone`] where there is no such interface; where the
-/// system refuses the address or does not hold it afterwards, taking away
-/// an address this call made; and with
-/// [`crate::ErrorKind::Unsupported`] where
-/// [`crate::Capability::ChangeAddresses`] is
-/// not supported.
+/// - [`crate::ErrorKind::InvalidInput`], before anything else, for an address no
+///   interface may have: an unspecified, multicast or broadcast address, or a
+///   prefix of 0 bits;
+/// - [`crate::ErrorKind::Gone`] where there is no such interface;
+/// - [`ErrorKind::Refused`] on macOS and Windows, where the address was added
+///   under another tag and went outside the crate. Its record remains, even if
+///   its process has exited: call [`remove_address`] with the old tag first.
+/// - [`crate::ErrorKind::Unsupported`] where
+///   [`crate::Capability::ChangeAddresses`] is not supported.
 ///
 /// # Examples
 ///

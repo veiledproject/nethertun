@@ -1,11 +1,31 @@
 # Guide
 
-This guide walks through what programs do with Nethertun, the most
-common uses first. Each section shows the code, which is the same on
-every system, and says what the crate does with it. The programs in
-`examples/` carry each use further; the section names the one to run. The
+This guide walks through what programs do with Nethertun, the most common
+uses first. The code is the same on every system.
+
+| I want to | Section |
+|-----------|---------|
+| Make an interface and read its packets | [Making an interface](#making-an-interface) |
+| Send all traffic through a tunnel | [A VPN client](#a-vpn-client) |
+| Send some networks and domains through it | [A split tunnel](#a-split-tunnel) |
+| Write the packet loop | [Blocking](#reading-and-writing-packets), [async](#reading-in-an-async-program) |
+| Change the interface while it runs | [Changing a running interface](#changing-a-running-interface) |
+| Handle errors and what a system lacks | [Errors](#errors), [What each system supports](#what-each-system-supports) |
+| Clean up after a crash | [A clean start after a crash](#a-clean-start-after-a-crash) |
+| Choose which route wins | [Routes](#routes) |
+| Reach a server around the tunnel | [Reaching the uplink](#reaching-the-uplink) |
+| Carry Ethernet frames | [TAP interfaces](#tap-interfaces) |
+| Write a VPN app | [Phones](#phones) |
+| Run the packet loop without rights | [Splitting a program by its rights](#splitting-a-program-by-its-rights) |
+| Forward packets | [A router](#a-router), [Linux's routing rules](#linuxs-routing-rules) |
+| Ship on Windows | [Windows](#windows) |
+| Show the system's network | [Reading the system](#reading-the-system) |
+
+Each section names a program in `examples/` that carries the use further. The
 [reference](https://github.com/veiledproject/nethertun/blob/main/REFERENCE.md)
 gives every condition and limitation of each system.
+
+## Rights
 
 Making an interface or changing the system's routes needs rights:
 
@@ -249,19 +269,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-- One thread of the crate's waits for every task that waits on a device
-  or a watch, and ends when none waits. One task at a time waits on a
-  device.
-- Where the crate itself handles packets on their way, holding them to
-  a route's MTU or answering for an emulated TAP interface,
-  `poll_readable` and `readable` read the packet to see whether the
-  program gets it, and keep it for the next read. With more than one
-  reader, another may take it first, so a read after `Ready` can still
-  find nothing. The crate's own answers, such as one that tells a sender
-  a packet is too big for a route's MTU, are written without waiting,
-  and lost where the device has no room.
-- `route::Watch::poll_changed` does the same for a change of the
-  routes, addresses or interfaces.
+- **One task at a time** waits on a device. One thread of the crate's waits
+  for all of them, and ends when none waits.
+- **A read after `Ready` can find nothing**, where another reader took the
+  packet first. Wait again on `WouldBlock`, as above.
+- **For changes of the network**, `route::Watch::poll_changed` does the same
+  for the routes, addresses and interfaces.
+- **For route MTUs and emulated TAP interfaces**, the crate reads each packet
+  to see whether the program gets it, and keeps it for the next read. Its own
+  answers, such as one that says a packet is too big, are written without
+  waiting, and lost where the device has no room.
 - `cargo run --example async_task` runs a task that waits on a watch and
   a device with a small executor of its own, and no runtime.
 - On Linux, macOS, Android and iOS the device also implements `AsFd`,
@@ -295,17 +312,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 `with_` and `without_` calls of `Config` change one part of it: a route,
 an address, the MTU, the resolvers, the forwarding or the tag.
 
-- A running interface keeps its name, and a TAP interface its mode: a
-  description that asks for another fails with `InvalidInput`.
-- A route the new description changes is removed before its new form is
-  added, so for a moment the interface has no route there.
-- A description may take in a route the program added with `route::add`
-  under the same tag. Another tag gives `Refused`. On Linux the MTU and
-  on-link setting must also agree. To change them, remove the separately
-  added route first. The same applies to adding the route again with
-  `route::add`, since Linux can keep both copies.
-- To take over a route learned from a router advertisement, put it in
-  the description. A separate `route::add` for it gives `Refused`.
+- **The name stays**, and a TAP interface keeps its mode. A description that
+  asks for another fails with `InvalidInput`.
+- **A changed route goes first.** It is removed before its new form is added,
+  so for a moment the interface has no route there.
+- **A route you added with `route::add`** can move into the description under
+  the same tag. Another tag gives `Refused`. On Linux the MTU and on-link
+  setting must agree too: to change them, remove the route first.
+- **A route learned from a router advertisement** can move into the
+  description too. A separate `route::add` for it gives `Refused`.
 
 Run `cargo run --example change`.
 
@@ -369,29 +384,21 @@ it acts on:
   interface is in its description and needs `SetRoutes`, never
   `ChangeRoutes`.
 
-The core comes first in the list: the interface with its addresses,
-routes and DNS servers, which works on every system. What depends on the
-system comes last.
+The interface with its addresses, routes and DNS servers works on every
+system. Reading and changing are apart, since a system may allow one alone: an
+app on Android or iOS reads the routes of other interfaces and may not change
+them.
 
-Reading and changing are apart, since a system may allow one alone: an
-app on Android or iOS reads the routes of other interfaces and may not
-change them.
-
-What a system lacks but offers a way to build, the crate builds: a
-route's MTU, scoped routes, routes in reserve, the order of routes to
-one destination, TAP interfaces. The README's table of features by
-platform has one row for each capability, with each system's answer and
-the reasons. Run `cargo run --example capabilities` for this system's.
+The README's [table of features by
+platform](https://github.com/veiledproject/nethertun#features-by-platform) has
+one row for each capability, with each system's answer and the reasons. Run
+`cargo run --example capabilities` for this system's.
 
 ## A clean start after a crash
 
-A program that is killed leaves its interface's routes, and anything it
-added with `route::add` or `resolver::set`, behind. A `Tag` marks what a
-program adds. The first call of a later run with the same tag, whatever
-it adds, removes or sets, removes everything the earlier run left, once
-the call's arguments pass their checks and the system supports what it
-asks; a call that fails afterwards has still taken the tag. Android and
-iOS keep no record, so there is nothing to remove there.
+A program that is killed leaves things behind: its interface's routes, and
+anything it added with `route::add` or `resolver::set`. Give what it adds a
+`Tag`, and the next run with the same tag removes them all at its first call:
 
 ```rust,no_run
 use nethertun::{Config, Tag, Tun};
@@ -403,21 +410,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-Pick a number no other program on the machine uses, such as one from 201
-to 254. `Tag::new` refuses the numbers the kernel and the routing programs
-use on Linux, where the tag is the routes' protocol number.
+- **Pick a number** no other program on the machine uses, such as one from 201
+  to 254, and keep it. `Tag::new` refuses the numbers the kernel and the
+  routing programs use on Linux.
+- **Always give one on Windows** when you set resolvers. They outlast even a
+  restart of the machine, and without a tag nothing removes them: the machine
+  would go on asking a server that is gone.
+- **One running process at a time** holds a tag on Linux, macOS and Windows. A
+  second fails with `Refused`, rather than remove what the first holds. The tag
+  is free again when that process ends, however it ends.
+- **On Android and iOS** the system keeps nothing of a killed run, so there is
+  nothing to remove.
 
-Give a tag to every program that sets resolvers on Windows. The system
-keeps them in the registry, so what a killed run left stays even after
-the machine restarts, and without a tag nothing removes it. A set for
-every name then sends the machine's lookups to a server that is gone.
-
-On Linux, macOS and Windows, one running process at a time holds a tag:
-a second process that starts with it fails with `Refused`, rather than
-remove what the first holds. The tag is free again when that process
-ends, however it ends. On Linux each network namespace has tags of its
-own, and a process makes its changes in one namespace, that of its first:
-a change from a thread in another fails.
+The reference covers [containers and network
+namespaces](https://github.com/veiledproject/nethertun/blob/main/REFERENCE.md#containers-and-namespaces-on-linux).
 
 ## Routes
 
@@ -452,12 +458,10 @@ order:
 3. the system's own route;
 4. a route of the program's in reserve.
 
-Between two programs with routes of the same preference to one
-destination, the one that came first is taken. A more specific route
-still takes its destination's packets whatever the preference, as with
-every route. Each system holds this order its own way: Linux in routing
-tables and rules of the crate's own, Windows in route metrics, macOS by
-putting a preferred route in place of the system's.
+- **A more specific route** still takes its destination's packets whatever the
+  preference, as with every route.
+- **Between two programs** with routes of the same preference to one
+  destination, the one that came first is taken.
 
 A route in reserve keeps a way ready. Run `cargo run --example failover`
 for a preferred route through one tunnel and a route in reserve through
@@ -465,16 +469,12 @@ another.
 
 Other parts of a route:
 
-- `with_onlink` takes the gateway as a neighbour on the link even where
-  it is in no network of the interface's addresses.
-- `with_table` puts the route in a routing table of its own. Give it
-  a table number other than 0, 254 or 255. Leave it out for the main
-  routing rules. Only Linux has tables. Elsewhere the call
-  to install the route fails with `Unsupported`.
-- A route the system cannot hold as described fails before anything
-  changes, such as on macOS a scoped route on a row a running program
-  holds, or on Windows a route in reserve behind routes whose metrics
-  are already as high as a route in reserve may take.
+- `with_onlink` takes the gateway as a neighbour on the link, even where it is
+  in no network of the interface's addresses.
+- `with_table` puts the route in a routing table of its own, on Linux alone.
+  Elsewhere making the route fails with `Unsupported`.
+
+A route the system cannot hold as described fails before anything changes.
 
 ## Reaching the uplink
 
@@ -534,17 +534,12 @@ provider's settings when another interface comes or goes.
 `system::remove_address` takes back only one the program added with the
 same tag. An address the interface held already stays.
 
-- **After a change outside the crate**, on macOS and Windows, call
-  `system::remove_address` with the address's original tag before adding
-  it under another tag, without a tag or through a description. The record
-  survives the process. The first call with the original tag cleans up
-  everything the earlier run left under it. A running owner must make the
-  removal itself.
-- **Between processes**, a change that would take another's tagged address
-  back fails with `Refused`, a Windows TAP restart for a new MAC included.
-  Coordinate changes to the same address: an untagged addition leaves no
-  record for another process to check, and a change made outside the crate
-  can race a check.
+- **Between processes**, coordinate changes to the same address. A change that
+  would take another's tagged address back fails with `Refused`, but an
+  untagged one leaves no record to check.
+- **After a change outside the crate**, on macOS and Windows, a tagged address
+  may need its record removed first. The reference says
+  [how](https://github.com/veiledproject/nethertun/blob/main/REFERENCE.md#addresses-of-other-interfaces).
 
 Run `cargo run --example uplink_route` and
 `cargo run --example follow_uplink`.
@@ -571,27 +566,29 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-A TAP interface is native, the system's own, or emulated: the crate
-runs it over a TUN interface, answers ARP and neighbour discovery for
-the system's addresses, and carries IPv4 and IPv6. `TapMode::Auto`, the
-default, takes the native one where the system has it. A program that
-needs frames of every EtherType, or the interface in a bridge of the
-system's, asks for `TapMode::Native` with `Config::with_tap_mode`, which
-fails with `Unsupported` where the system has none: `CreateNativeTap`
-says so beforehand. On Windows a native TAP interface is an adapter the crate
-makes of OpenVPN's `tap-windows6` driver, whose package must be in the
-system's driver store, where `install_tap_driver` puts it from the
-package a program ships. Only a program running natively on Windows
-can install the driver or make a native TAP adapter.
+A TAP interface is one of two kinds:
 
-Through an emulated one the system is a single host on the program's
-Ethernet, with a MAC of its own. The program can switch frames between
-that host and its peers. The system cannot bridge the interface with a
-network port or a virtual machine, since it has a TUN interface there.
+| | Native | Emulated |
+|---|--------|----------|
+| What it is | The system's own | Run by the crate over a TUN interface |
+| Where | Linux, macOS, and Windows with a driver | Every system |
+| Frames | Every EtherType | IPv4 and IPv6, with ARP and neighbour discovery answered for you |
+| In a bridge of the system's | Yes | No: the system has a TUN interface there |
 
-An emulated TAP interface finds a packet's next hop by its destination
-alone, so a route in a table of its own, or scoped, fails with
-`Unsupported` through it.
+**You need not choose.** `TapMode::Auto`, the default, takes the native one where
+there is one, and emulates it elsewhere. `Tap::mode` says which you got.
+
+**If you need a bridge, or other EtherTypes**, ask for `TapMode::Native` with
+`Config::with_tap_mode`. It fails with `Unsupported` where the system has none,
+and `supported(Capability::CreateNativeTap)` says so beforehand. On Windows it
+needs [a driver](#native-tap-needs-a-driver).
+
+Through an emulated interface:
+
+- The system is a single host on the program's Ethernet, with a MAC of its own.
+  The program can switch frames between that host and its peers.
+- A route in a table of its own, or scoped, fails with `Unsupported`: the
+  emulator finds a packet's next hop by its destination alone.
 
 Run `cargo run --example tap`.
 
@@ -636,11 +633,11 @@ fn main() {
 }
 ```
 
-The crate builds the system's own tunnel settings from the description,
-and `Tun::create` returns once the system routes the app's traffic into
-the tunnel. Without the setup it fails with `PermissionDenied`, since an
-app may not make an interface itself. On Android so does reading the
-system's routes, interfaces and addresses.
+`Tun::create` returns once the system routes the app's traffic into the tunnel.
+
+**Forgot the setup?** `Tun::create` then fails with `PermissionDenied`, since an
+app may not make an interface itself. On Android so does reading the system's
+routes, interfaces and addresses.
 
 ### On both
 
@@ -698,10 +695,13 @@ system's routes, interfaces and addresses.
 
 ## Splitting a program by its rights
 
-A program can keep the part that handles packets from the outside apart
-from the part with the system's rights. A helper with the rights makes
-the interface and hands its device to an engine that runs as an account
-of its own. The engine reads and writes packets with no rights at all.
+Keep the part that handles packets from the outside apart from the part with
+the system's rights:
+
+- a **helper** with the rights makes the interface and hands its device on;
+- an **engine**, running as an account of its own, reads and writes the packets
+  with no rights at all.
+
 The two find each other by a name:
 
 ```rust,no_run
@@ -778,19 +778,17 @@ Android, by its user id. The engine in turn trusts only some helpers:
 
 ### Who reads the device
 
-- **On Linux** the engine gets the device's descriptor itself. Whether it
-  blocks is one setting for both processes, so only one of them reads it.
-- **Elsewhere**, and on Linux where the crate does work in the device, the
-  helper relays the packets. That is the case for an emulated TAP
-  interface, route MTUs, or advertisements the interface ignores or takes
-  routes alone from. The relay is then the device's only reader. A device
-  without room for a relayed packet may drop it.
-- **When the helper ends** on Linux, the interface goes when the helper's
-  drops, even where the engine still holds the descriptor or made the
-  interface persistent. After a helper that was killed, the engine keeps
-  the interface while it holds the descriptor.
+**The engine alone.** The helper leaves the device to it while `send` runs.
 
-The documentation of `Handover` gives each system's rules.
+- **On Linux** the engine gets the device's descriptor itself. Whether it blocks
+  is one setting for both processes.
+- **Elsewhere**, and on Linux where the crate does work in the device, the
+  helper relays the packets behind the same calls. A device without room for a
+  relayed packet may drop it.
+
+The reference says [when it is a
+relay](https://github.com/veiledproject/nethertun/blob/main/REFERENCE.md#the-descriptor-or-a-relay),
+and what becomes of the interface when the helper ends.
 
 Run `cargo run --example handover -- helper <account>` as root, then
 `cargo run --example handover -- engine` as that account. Send a packet
