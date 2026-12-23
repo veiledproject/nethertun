@@ -8,7 +8,9 @@ in a way that breaks code raises the minor version (0.1 to 0.2), and a
 patch release (0.1.0 to 0.1.1) breaks nothing. Raising the oldest
 supported Rust is not counted as breaking.
 
-## [0.1.2] - Unreleased
+## [0.1.2] - 2026-12-23
+
+Interfaces on Linux can be changed while systemd-resolved is stopped.
 
 ### Fixed
 
