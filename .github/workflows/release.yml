@@ -9,13 +9,10 @@
 # summary, for the maintainer who approves the release.
 #
 # Publishing runs in the `release` environment, which only `v*` tags may
-# deploy to and which waits for a maintainer's approval. crates.io's
-# trusted publishing works only for a crate it has, so the first release
-# uses the token in the environment's secret CRATES_IO_TOKEN. Without
-# the secret, crates.io checks this workflow's identity instead and gives
-# the run a token of its own: configure that for the crate after the first
-# release, then delete the secret. The `site` environment, also for `v*`
-# tags alone, holds the private key of the organization's app that may
+# deploy to and which waits for a maintainer's approval. It holds no
+# token: by trusted publishing, crates.io checks this workflow's identity
+# and gives the run a token of its own. The `site` environment, also for
+# `v*` tags alone, holds the private key of the organization's app that may
 # start the workflows of veiledproject/nethertun-site, and nothing else.
 name: release
 
@@ -112,20 +109,17 @@ jobs:
     permissions:
       contents: read # to check out the tagged commit
       id-token: write # for trusted publishing: crates.io checks the workflow's identity
-    env:
-      HAS_TOKEN: ${{ secrets.CRATES_IO_TOKEN != '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: A token from crates.io
         id: auth
-        if: env.HAS_TOKEN != 'true'
         uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
       # Cargo waits until crates.io's index has the crate.
       - run: cargo publish --locked --package nethertun
         env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CRATES_IO_TOKEN || steps.auth.outputs.token }}
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
 
   github-release:
     name: GitHub release
