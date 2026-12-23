@@ -453,9 +453,12 @@ pub(crate) fn deadline(timeout: std::time::Duration) -> std::time::Instant {
 ///   [`Capability::ReadDomainResolvers`],
 ///   [`Capability::ChangeDomainResolvers`] and
 ///   [`Capability::DisableLocalNames`], where systemd-resolved starts or stops.
-/// - **On macOS**, [`Capability::CreateNativeTap`] and
-///   [`Capability::ScopeRoutes`], once the program is set up with a Network
-///   Extension's packet tunnel.
+/// - **On macOS**, [`Capability::CreateNativeTap`], once the program is set up
+///   with a Network Extension's packet tunnel. In an app's extension, which may
+///   change nothing but its own tunnel, also [`Capability::ChangeRoutes`],
+///   [`Capability::ChangeAddresses`], [`Capability::ChangeResolvers`],
+///   [`Capability::ChangeDomainResolvers`] and
+///   [`Capability::ChangeForwarding`].
 /// - **On Windows**, [`Capability::CreateNativeTap`] in a native process, once
 ///   `tap-windows6`'s package is in the driver store.
 ///

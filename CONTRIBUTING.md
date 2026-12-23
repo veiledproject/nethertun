@@ -115,6 +115,25 @@ sudo NETHERTUN_ROOT=1 cargo test --lib --test macos --test suite --test tunnel -
 This runs the unit tests, the tests that only macOS has, and the suite
 twice: on real interfaces, and in a stand-in for a packet tunnel.
 
+`cargo xtask macos` runs the suite a third time, in a real Network Extension
+that Apple's sandbox confines, by the same app as on iOS:
+
+```sh
+NETHERTUN_MACOS_LAUNCH=xtask/macos/launch.sh NETHERTUN_IOS_TEAM=<team> cargo xtask macos
+```
+
+| Option | What it does |
+|--------|--------------|
+| none | Signs the app, and runs the whole suite in it |
+| `--build` | Builds the app unsigned, and runs nothing |
+| `--keep` | Leaves the VPN allowed for the next run |
+
+The run changes the network of the Mac it runs on, so
+`NETHERTUN_MACOS_LAUNCH` names the program that launches the app: the script
+above for this Mac, or one of your own that takes the app to a virtual
+machine. [`tests/ios/README.md`](tests/ios/README.md) says how to set up the
+team and the Mac.
+
 ### Windows
 
 In PowerShell, as an administrator:
@@ -236,13 +255,14 @@ only its own lines count.
 ### A packet tunnel without a phone
 
 `tests/tunnel.rs` runs the suite on macOS with a stand-in for the system's
-provider, through the code that macOS and iOS share. The stand-in does not
-show what only the system does, such as keeping the provider's own sockets
-out of the tunnel. When a run on a device finds a fault in the crate, add a
+provider, through the code that macOS and iOS share. It runs as root outside
+an app's sandbox, and does not show what only the system does, such as
+keeping the provider's own sockets out of the tunnel. When a run on a device
+or in a Network Extension finds a fault in the crate, add a
 test there or in the unit tests.
 
-`tests/suite/host.rs` runs the scenarios in all three: both phones' apps and
-this stand-in.
+`tests/suite/host.rs` runs the scenarios in every tunnel: the phones', a Mac's
+Network Extension's and this stand-in's.
 
 ### Malformed input
 
@@ -368,7 +388,7 @@ well.
 | `tests/suite.rs`, `tests/suite/` | The tests that run on every system |
 | `tests/linux.rs`, `tests/macos.rs`, `tests/windows.rs` | What only that system has |
 | `tests/tunnel.rs` | The suite on macOS in a stand-in packet tunnel |
-| `tests/android/`, `tests/ios/` | The VPN apps that run the suite on phones |
+| `tests/android/`, `tests/ios/` | The VPN apps that run the suite on phones, and the latter in a Mac's Network Extension |
 | `examples/` | Short programs for each major use |
 | `skills/nethertun/SKILL.md` | The skill for the users' coding agents. Change it with the API it shows: the documentation tests compile its code |
 | `xtask/` | The commands above, and the containers' images |

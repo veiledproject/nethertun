@@ -8,6 +8,27 @@ in a way that breaks code raises the minor version (0.1 to 0.2), and a
 patch release (0.1.0 to 0.1.1) breaks nothing. Raising the oldest
 supported Rust is not counted as breaking.
 
+## [Unreleased]
+
+Nethertun works in an app's Network Extension on macOS, inside its sandbox.
+
+### Added
+
+- Scoped routes in a Network Extension's packet tunnel on macOS, so
+  `ScopeRoutes` holds there too.
+- Handing the tunnel from a Network Extension on macOS to its app by name, in
+  the folder that `Setup::with_handover_folder` gives.
+
+### Fixed
+
+- In an app's Network Extension on macOS, `supported` answers `false` for what
+  the sandbox forbids: `ChangeRoutes`, `ChangeAddresses`, `ChangeResolvers`,
+  `ChangeDomainResolvers` and `ChangeForwarding`. The calls fail with
+  `Unsupported`, where they failed with other errors.
+- A tag works in an app's Network Extension on macOS, `Tag::clean_up` and
+  `Tag::undo` included. Every call with one failed there with
+  `PermissionDenied`.
+
 ## [0.1.3] - 2026-12-23
 
 One call undoes what a program set up, before it ends on a signal. Reading a

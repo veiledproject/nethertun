@@ -69,7 +69,7 @@ const NOTES: &[(&str, &str)] = &[
     ),
     (
         "macrelay",
-        "The helper relays the packets through a pair of sockets, behind the same calls.",
+        "The helper relays the packets through a pair of sockets, behind the same calls. A Network Extension and its app meet in the folder of their app group that `Setup::with_handover_folder` names.",
     ),
     (
         "iosgo",
@@ -78,6 +78,10 @@ const NOTES: &[(&str, &str)] = &[
     (
         "app",
         "An app may change nothing of the system's, nor of another interface. What it sets for its own tunnel, and what it reads, are in the parts above.",
+    ),
+    (
+        "macapp",
+        "Where the program is not itself an app's Network Extension, which may change nothing of the system's, nor of another interface. What it sets for its own tunnel, and what it reads, are in the parts above.",
     ),
     (
         "displace",
@@ -113,7 +117,7 @@ const NOTES: &[(&str, &str)] = &[
     ),
     (
         "macscope",
-        "Where the program is not set up with a Network Extension's packet tunnel, every route of whose tunnel serves every socket. Through the primary interface, the one of the system's first default route, sockets bound to no interface take the route too, since macOS looks their routes up on that interface.",
+        "Through the primary interface, the one of the system's first default route, sockets bound to no interface take the route too, since macOS looks their routes up on that interface. In a Network Extension's packet tunnel, bound sockets enter the tunnel by a route of the system's own, as on iOS.",
     ),
     ("policy", "No other system has policy routing."),
     (
@@ -177,6 +181,10 @@ const NOTES: &[(&str, &str)] = &[
     (
         "iosbind",
         "A socket bound to a tunnel enters it for any destination, whatever routes the tunnel has.",
+    ),
+    (
+        "macbind",
+        "In a Network Extension's packet tunnel, a socket bound to the tunnel enters it for any destination, whatever routes the tunnel has.",
     ),
     (
         "protect",
@@ -264,7 +272,7 @@ const ROWS: &[(&str, &str, Option<[Cell; 5]>)] = &[
     (
         "Bind a socket to an interface",
         "BindSocket",
-        Some([y("linbind"), Y, Y, y("network"), y("iosbind")]),
+        Some([y("linbind"), y("macbind"), Y, y("network"), y("iosbind")]),
     ),
     (
         "Watch interfaces, addresses and routes for changes",
@@ -425,27 +433,27 @@ const ROWS: &[(&str, &str, Option<[Cell; 5]>)] = &[
     (
         "Change the routes of other interfaces",
         "ChangeRoutes",
-        Some([Y, Y, Y, x("app"), x("app")]),
+        Some([Y, y("macapp"), Y, x("app"), x("app")]),
     ),
     (
         "Change the addresses of other interfaces",
         "ChangeAddresses",
-        Some([Y, Y, Y, x("app"), x("app")]),
+        Some([Y, y("macapp"), Y, x("app"), x("app")]),
     ),
     (
         "Change the DNS servers of other interfaces",
         "ChangeResolvers",
-        Some([y("resolved"), Y, Y, x("app"), x("app")]),
+        Some([y("resolved"), y("macapp"), Y, x("app"), x("app")]),
     ),
     (
         "Change the DNS servers of some domains alone on other interfaces",
         "ChangeDomainResolvers",
-        Some([y("whereresolved"), Y, Y, x("app"), x("app")]),
+        Some([y("whereresolved"), y("macapp"), Y, x("app"), x("app")]),
     ),
     (
         "Change whether the system forwards packets",
         "ChangeForwarding",
-        Some([Y, Y, Y, x("app"), x("app")]),
+        Some([Y, y("macapp"), Y, x("app"), x("app")]),
     ),
     (
         "Change the MTU of a route through other interfaces",

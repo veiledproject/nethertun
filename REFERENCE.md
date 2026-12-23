@@ -299,9 +299,9 @@ the sockets that use it, and does not limit where they can go: see
 - **Windows**: through the highest metric and a copy of the other
   sockets' route.
 - **macOS**: through the primary interface, sockets bound to no interface
-  take the route too. A packet tunnel on macOS has no scoped routes.
-- **iOS**: bound sockets take the route iOS keeps for them, with or without this
-  one.
+  take the route too.
+- **iOS, and a packet tunnel on macOS**: bound sockets take the route the system
+  keeps for them, with or without this one.
 - **Android**: for IPv4 alone, from Linux 5.7.
 
 **Scope alone does not keep other sockets away on Windows.** Where the route they
@@ -591,7 +591,7 @@ listens for it:
 | System | Place |
 |--------|-------|
 | Linux | A socket in `/run/nethertun-handover`, which only root may write |
-| macOS | A socket in `/var/db/nethertun-handover`, which only root may write |
+| macOS | A socket in `/var/db/nethertun-handover`, which only root may write. In an app's sandbox, one in the folder of the app group that the program names |
 | Android | An abstract socket, which no file holds |
 | Windows | The named pipe `\\.\pipe\nethertun-` and the name |
 | iOS | A socket in the folder of the app group that the program names |
@@ -623,7 +623,8 @@ folder of its own:
 - By name on Linux and macOS, a helper running as root.
 - By name on Android, a process of its own app's user or of the system's
   account.
-- By name on iOS, one that reaches the group's folder.
+- By name on iOS, and in an app's sandbox on macOS, one that reaches the group's
+  folder and runs as the app's user or root.
 - By name on Windows, one running as an elevated administrator or as the
   system.
 - By path, one running as root or owning the socket's folder.
@@ -950,6 +951,24 @@ into it.
   linker flag `-lresolv`.
 - **The folder of a handover**, `Setup::with_handover_folder`, has a path of at
   most 86 bytes.
+
+An app's Network Extension on macOS runs in a sandbox as the app's user, and
+answers as one on iOS does for what lies outside its own tunnel:
+
+- **What it cannot change.** The routes, addresses and DNS servers of other
+  interfaces, and the system's forwarding. `supported` answers `false` for each,
+  and the calls fail with `Unsupported`.
+- **What it can still read.** All of those, and the DNS servers for some domains
+  alone.
+- **Tags.** No other process shares its tunnel, whose settings go with the
+  provider. So the tag holds nothing on the disk, and cleaning up after a crash
+  finds nothing to take back.
+- **Handing on by name** needs `Setup::with_handover_folder`, in the extension and
+  in the app. An app of the same group without a sandbox uses a path in that folder instead, with
+  `Handover::listen_at` and `Handover::receive_at`.
+
+A program that gives a packet tunnel and runs as root outside a sandbox can
+change the whole system, as any other program of root's.
 
 ### Android
 

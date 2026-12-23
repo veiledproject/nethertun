@@ -1,9 +1,11 @@
-# The suite's iOS app
+# The suite's app for iOS and macOS
 
 On iOS a program makes an interface only from the packet tunnel the
 system gives an app's Network Extension, and the simulator runs none, so
 the shared suite of `tests/suite/scenarios.rs` runs in full only inside
-such an extension on a device. This folder is that app:
+such an extension on a device. On macOS the same extension runs in a
+sandbox, which lets it change nothing but its own tunnel. This folder is
+that app, for both systems:
 
 - `App/` starts the packet tunnel with the run's name, asks the extension
   for its records, prints each to its standard output, and ends with the
@@ -18,10 +20,14 @@ such an extension on a device. This folder is that app:
 - `src/lib.rs` is the library both link, declared in `Suite.h`. It hands the provider
   to `tests/suite/host.rs`, which runs every scenario, for this app and
   Android's alike, and whose rustdoc gives the records;
+- `Group.swift` finds the folder that the app and the extension share;
 - `Suite.xcodeproj` builds and signs them. Both parts need the entitlements
-  in `Suite.entitlements`: a packet tunnel provider's, and the app group
+  in `Suite.entitlements`, and on macOS those in
+  `Suite-macOS.entitlements`: a packet tunnel provider's, and the app group
   `group.` and the app's identifier, whose folder the two share. Any
   member of the Apple Developer Program can sign for them.
+
+## On an iPhone or iPad
 
 `cargo xtask ios --build` builds the app unsigned. To run it, connect the
 device by cable, turn on its Developer Mode, add your Apple account to
@@ -46,3 +52,25 @@ with it.
 in place of the suite. They need you: the app shows in large letters when
 to turn airplane mode or Wi-Fi on or off, and when to lock the device.
 `--keep` leaves the app installed and the VPN allowed for the next run.
+
+## On a Mac
+
+`cargo xtask macos --build` builds the app unsigned, for Apple silicon and
+macOS 13 or later. To run it:
+
+1. Register the Mac with your team on Apple's developer site, by its
+   provisioning UDID, which System Information shows under Hardware.
+2. Add your Apple account to Xcode.
+3. Sign in to the Mac's desktop, and put the app in `/Applications`, or let
+   your launcher do it.
+4. Run the command, and allow the VPN when the app asks.
+
+```sh
+NETHERTUN_MACOS_LAUNCH=xtask/macos/launch.sh NETHERTUN_IOS_TEAM=<team> cargo xtask macos
+```
+
+The run changes the Mac's network, so run it in a virtual machine: name a
+launcher of your own that copies the app there and runs `launch.sh` beside
+it. Update the app in place, since macOS forgets the VPN the user allowed
+once it finds the app gone. macOS needs no registration of the app group,
+whose name begins with the team's identifier.

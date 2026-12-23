@@ -24,6 +24,8 @@
 //! - `ios` runs the suite on an iPhone or iPad inside the VPN app of
 //!   `tests/ios`; `ios --build` builds that app unsigned, and
 //!   `ios --network` runs the checks of a change of network and of sleep;
+//! - `macos` runs the suite inside a signed Network Extension on a Mac, by
+//!   the same app; `macos --build` builds it unsigned;
 //! - `table` writes the README's table of features by platform, from the
 //!   rows and notes in `table.rs`;
 //! - `rehearse` packages the crate as crates.io would take it, then runs
@@ -36,6 +38,7 @@
 
 mod android;
 mod ios;
+mod macos;
 mod records;
 mod release;
 #[cfg(test)]
@@ -73,12 +76,13 @@ const TARGETS: &[&str] = &[
     "x86_64-unknown-freebsd",
 ];
 
-/// The library of each phone's test app, a crate of its own in `tests/`
+/// The library of each test app, a phone's or a Mac's, a crate of its own in `tests/`
 /// outside the workspace, and the target `ci` lints it for, one of
 /// [`TARGETS`].
-const APPS: [(&str, &str); 2] = [
+const APPS: [(&str, &str); 3] = [
     ("android", "aarch64-linux-android"),
     ("ios", "aarch64-apple-ios"),
+    ("ios", "aarch64-apple-darwin"),
 ];
 
 fn main() -> ExitCode {
@@ -93,6 +97,7 @@ fn main() -> ExitCode {
         Some("mingw") => mingw(&root()),
         Some("android") => android::run(&root()),
         Some("ios") => ios::run(&root(), &std::env::args().skip(2).collect::<Vec<_>>()),
+        Some("macos") => macos::run(&root(), &std::env::args().skip(2).collect::<Vec<_>>()),
         Some("table") => table::write(&root().join("README.md")),
         Some("rehearse") => release::rehearse(&root()),
         Some("gate") => release::gate(&root(), std::env::args().nth(2).as_deref()),
@@ -107,6 +112,8 @@ fn main() -> ExitCode {
                  mingw   Build and link the tests for Windows in a container\n  \
                  android Test on an Android device or emulator, in a VPN app too\n  \
                  ios     Test on an iPhone, in a VPN app; --build builds the app alone\n  \
+                 macos   Test in a signed Network Extension on a Mac; --build builds the app alone
+  \
                  table   Write the README's table of features by platform\n  \
                  rehearse  Package the crate, then test and build against the package\n  \
                  gate <tag>  Refuse a release that is not ready\n  \

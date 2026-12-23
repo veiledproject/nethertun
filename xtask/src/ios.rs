@@ -29,14 +29,47 @@ use std::time::{Duration, Instant};
 
 use crate::records::{TAG, Verdict, checks, inventory, messages, run_name, verdict};
 
-/// The target of every device.
-const TARGET: &str = "aarch64-apple-ios";
+/// A system the app builds for.
+pub(crate) struct System {
+    /// The Rust target of its library.
+    target: &'static str,
+    /// The folder of the build in `target/`.
+    out: &'static str,
+    /// The variable that names the oldest system to the compiler, and that
+    /// system, as the app's Xcode project says.
+    oldest: (&'static str, &'static str),
+    /// Xcode's name for any device of the system.
+    any: &'static str,
+    /// The folder of the app among Xcode's products.
+    products: &'static str,
+    /// The extension in the app.
+    extension: &'static str,
+}
+
+/// An iPhone or iPad.
+const PHONE: System = System {
+    target: "aarch64-apple-ios",
+    out: "ios",
+    oldest: ("IPHONEOS_DEPLOYMENT_TARGET", "16.0"),
+    any: "generic/platform=iOS",
+    products: "Release-iphoneos",
+    extension: "PlugIns/Tunnel.appex",
+};
+
+/// A Mac with Apple silicon.
+pub(crate) const MAC: System = System {
+    target: "aarch64-apple-darwin",
+    out: "macos-app",
+    oldest: ("MACOSX_DEPLOYMENT_TARGET", "13.0"),
+    any: "generic/platform=macOS",
+    products: "Release",
+    extension: "Contents/PlugIns/Tunnel.appex",
+};
+
 /// The app's identifier, where `NETHERTUN_IOS_BUNDLE_ID` names no other.
 const BUNDLE_ID: &str = "org.nethertun.suite";
-/// The oldest iOS the app runs on, as its Xcode project says.
-const OLDEST: &str = "16.0";
 /// How long the app may take, the user's consent to the VPN included.
-const RUN: Duration = Duration::from_secs(900);
+pub(crate) const RUN: Duration = Duration::from_secs(900);
 /// The most the app's output may hold.
 const OUTPUT: u64 = 16 << 20;
 
@@ -52,6 +85,15 @@ fn named(name: &str) -> Result<Option<String>, Box<dyn Error>> {
     } else {
         Err(format!("{name} is not a name of letters, digits, dots and hyphens").into())
     }
+}
+
+/// Returns the development team that signs the app, and the app's identifier.
+pub(crate) fn signer() -> Result<(String, String), Box<dyn Error>> {
+    let team = named("NETHERTUN_IOS_TEAM")?.ok_or(
+        "NETHERTUN_IOS_TEAM names no development team: give its ID, ten letters and digits",
+    )?;
+    let bundle = named("NETHERTUN_IOS_BUNDLE_ID")?.unwrap_or_else(|| BUNDLE_ID.into());
+    Ok((team, bundle))
 }
 
 /// Returns whether `value` can only be a name, never an option.
@@ -74,16 +116,13 @@ pub(crate) fn run(root: &Path, options: &[String]) -> Result<bool, Box<dyn Error
         return Err(format!("no option {other}: there are --build, --network and --keep").into());
     }
     if has("--build") {
-        let app = build(root, None)?;
+        let app = build(root, &PHONE, None)?;
         println!("built {}", app.display());
         return Ok(true);
     }
     let device = named("NETHERTUN_IOS_DEVICE")?
         .ok_or("NETHERTUN_IOS_DEVICE names no device: give its UDID, which Xcode shows as the device's identifier, or build alone with `cargo xtask ios --build`")?;
-    let team = named("NETHERTUN_IOS_TEAM")?.ok_or(
-        "NETHERTUN_IOS_TEAM names no development team: give its ID, ten letters and digits",
-    )?;
-    let bundle = named("NETHERTUN_IOS_BUNDLE_ID")?.unwrap_or_else(|| BUNDLE_ID.into());
+    let (team, bundle) = signer()?;
     let mode = Mode {
         network: has("--network"),
         keep: has("--keep"),
@@ -95,8 +134,9 @@ pub(crate) fn run(root: &Path, options: &[String]) -> Result<bool, Box<dyn Error
     };
     let app = build(
         root,
+        &PHONE,
         Some(&Signing {
-            device: &device,
+            device: Some(&device),
             team: &team,
             bundle: &bundle,
         }),
@@ -111,29 +151,44 @@ struct Mode {
 }
 
 /// Whom the app is signed for, and as what.
-struct Signing<'a> {
-    device: &'a str,
-    team: &'a str,
-    bundle: &'a str,
+pub(crate) struct Signing<'a> {
+    /// The device to register and build for, or `None` for every device the
+    /// team has registered.
+    pub(crate) device: Option<&'a str>,
+    pub(crate) team: &'a str,
+    pub(crate) bundle: &'a str,
 }
 
-/// Builds the library and the app around it, signed or not, and returns the
-/// app.
-fn build(root: &Path, signing: Option<&Signing>) -> Result<PathBuf, Box<dyn Error>> {
+/// Builds the library and the app around it for `system`, signed or not, and
+/// returns the app.
+pub(crate) fn build(
+    root: &Path,
+    system: &System,
+    signing: Option<&Signing>,
+) -> Result<PathBuf, Box<dyn Error>> {
     let source = root.join("tests").join("ios");
-    let out = root.join("target").join("ios");
-    println!("building the suite's app for {TARGET}");
+    let out = root.join("target").join(system.out);
+    println!("building the suite's app for {}", system.target);
     let built = Command::new("cargo")
-        .args(["build", "--release", "--target", TARGET])
+        .args(["build", "--release", "--target", system.target])
         .env("CARGO_TARGET_DIR", out.join("cargo"))
-        .env("IPHONEOS_DEPLOYMENT_TARGET", OLDEST)
+        .env(system.oldest.0, system.oldest.1)
         .current_dir(&source)
         .status()?;
     if !built.success() {
         return Err("the suite's library did not build".into());
     }
-    let library = out.join("cargo").join(TARGET).join("release");
+    let library = out.join("cargo").join(system.target).join("release");
     let products = out.join("xcode");
+    let app = products
+        .join("Build")
+        .join("Products")
+        .join(system.products)
+        .join("Suite.app");
+    // Xcode links again only what it sees changed, which the library is not.
+    if app.exists() {
+        std::fs::remove_dir_all(&app)?;
+    }
     let mut xcode = Command::new("xcodebuild");
     xcode
         .arg("-quiet")
@@ -143,31 +198,28 @@ fn build(root: &Path, signing: Option<&Signing>) -> Result<PathBuf, Box<dyn Erro
         .arg("-derivedDataPath")
         .arg(&products);
     match signing {
-        Some(s) => xcode
-            .args(["-destination", &format!("platform=iOS,id={}", s.device)])
-            .args([
-                "-allowProvisioningUpdates",
-                "-allowProvisioningDeviceRegistration",
-            ])
-            .arg(format!("DEVELOPMENT_TEAM={}", s.team))
-            .arg(format!("SUITE_BUNDLE_ID={}", s.bundle)),
+        Some(s) => match s.device {
+            Some(device) => xcode
+                .args(["-destination", &format!("platform=iOS,id={device}")])
+                .arg("-allowProvisioningDeviceRegistration"),
+            None => xcode.args(["-destination", system.any]),
+        }
+        .arg("-allowProvisioningUpdates")
+        .arg(format!("DEVELOPMENT_TEAM={}", s.team))
+        .arg(format!("SUITE_BUNDLE_ID={}", s.bundle)),
         None => xcode
-            .args(["-destination", "generic/platform=iOS"])
+            .args(["-destination", system.any])
             .arg("CODE_SIGNING_ALLOWED=NO"),
     };
     let built = xcode
+        .arg("ARCHS=arm64")
         .arg(format!("SUITE_LIBRARY={}", library.display()))
         .arg("build")
         .status()?;
     if !built.success() {
         return Err("Xcode did not build the suite's app".into());
     }
-    let app = products
-        .join("Build")
-        .join("Products")
-        .join("Release-iphoneos")
-        .join("Suite.app");
-    if !app.join("PlugIns").join("Tunnel.appex").exists() {
+    if !app.join(system.extension).exists() {
         return Err(format!("{} holds no packet tunnel extension", app.display()).into());
     }
     Ok(app)
@@ -281,7 +333,7 @@ fn fetched(
 /// Runs `launch`, whose output is the app's, for at most `limit`, prints
 /// what the run `run` says but for the line before each scenario, and
 /// returns its verdict.
-fn follow(
+pub(crate) fn follow(
     mut launch: Command,
     run: &str,
     all: &[String],

@@ -868,8 +868,10 @@ routes, interfaces and addresses.
   `Unsupported`.
 - **The uplink.** The provider's own connections leave outside the tunnel
   already.
-- **Scoped routes** fail with `Unsupported` in a Network Extension on
-  macOS.
+- **Its own tunnel alone.** An app's extension changes nothing else of the
+  system's: `supported` answers `false` for changing other interfaces'
+  routes, addresses and DNS servers, and the system's forwarding. Reading
+  them works.
 
 ## Splitting a program by its rights
 
@@ -929,10 +931,10 @@ Android, by its user id. The engine in turn trusts only some helpers:
 
 | System | Where the two meet | The helper the engine trusts |
 |--------|--------------------|------------------------------|
-| Linux, macOS | A folder only root may write | root |
+| Linux, macOS outside an app's sandbox | A folder only root may write | root |
 | Android | An abstract socket | A process of its own app's user, or of the system's account |
 | Windows | A named pipe | One whose pipe belongs to the administrators |
-| iOS | The folder of the app group | Any that reaches the folder |
+| iOS, and an app's Network Extension on macOS | The folder of the app group | iOS: any that reaches the folder. macOS: one of the app's own user |
 
 ### A helper without root, on Linux or macOS
 
@@ -945,14 +947,16 @@ Android, by its user id. The engine in turn trusts only some helpers:
   other case fails with `InvalidInput`.
 - A folder of root's serves only a helper that runs as root.
 
-### On iOS
+### From a Network Extension, on iOS and macOS
 
 - The packet tunnel provider listens, and the app receives.
 - Both name the folder of their app group with
   `Setup::with_handover_folder`, whose path is at most 86 bytes. Without
   it both calls fail with `PermissionDenied`.
-- The account is `mobile`, the user of every app: only the group's folder
-  keeps other apps out.
+- **The account** is `mobile` on iOS, the user of every app: only the group's
+  folder keeps other apps out. On macOS it is the user who runs the app.
+- **An app without a sandbox** on macOS does not look in that folder by name.
+  Use `Handover::listen_at` and `Handover::receive_at` with a path in it.
 
 ### Who reads the device
 

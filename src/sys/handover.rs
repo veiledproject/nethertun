@@ -48,11 +48,11 @@ fn abstract_name(name: &str) -> Result<std::os::unix::net::SocketAddr> {
         .map_err(|e| Error::system(format!("naming the handover {name}"), e))
 }
 
-/// Returns the path of the handover `name` on iOS, in the folder the setup
-/// gave. The path of an app group's folder leaves a socket's name 19 of the
+/// Returns the path of the handover `name` between an app and its extension
+/// on iOS and macOS, in the folder the setup gave. The path of an app group's folder leaves a socket's name 19 of the
 /// 103 bytes a socket's path may have, so the file is named by the FNV-1a
 /// hash of `name`, 16 bytes.
-#[cfg(target_os = "ios")]
+#[cfg(any(target_os = "ios", target_os = "macos"))]
 fn named_path(name: &str) -> Result<PathBuf> {
     let folder = crate::setup::handover_folder().ok_or_else(|| {
         Error::new(
@@ -106,6 +106,11 @@ impl Listener {
         }
         #[cfg(target_os = "ios")]
         return Listener::new(&named_path(name)?, account);
+        // An app's sandbox keeps it out of the system's folder.
+        #[cfg(target_os = "macos")]
+        if crate::sys::shut_out() {
+            return Listener::new(&named_path(name)?, account);
+        }
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         {
             use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
@@ -867,6 +872,10 @@ pub(crate) fn receive_named(name: &str, timeout: Duration) -> Result<Device> {
     }
     #[cfg(target_os = "ios")]
     return receive(&named_path(name)?, timeout);
+    #[cfg(target_os = "macos")]
+    if crate::sys::shut_out() {
+        return receive(&named_path(name)?, timeout);
+    }
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
         let end = crate::deadline(timeout);

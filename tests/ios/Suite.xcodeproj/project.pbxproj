@@ -6,11 +6,15 @@
 	objects = {
 		00000000000000004E540001 = {isa = PBXProject; attributes = {LastUpgradeCheck = 2700;}; buildConfigurationList = 00000000000000004E540012; developmentRegion = en; hasScannedForEncodings = 0; knownRegions = (en, Base); mainGroup = 00000000000000004E540002; preferredProjectObjectVersion = 77; productRefGroup = 00000000000000004E540003; projectDirPath = ""; projectRoot = ""; targets = (00000000000000004E540009, 00000000000000004E54000A); };
 
-		00000000000000004E540002 = {isa = PBXGroup; children = (00000000000000004E540004, 00000000000000004E540005, 00000000000000004E540018, 00000000000000004E540019, 00000000000000004E540003); sourceTree = "<group>"; };
+		00000000000000004E540002 = {isa = PBXGroup; children = (00000000000000004E540004, 00000000000000004E540005, 00000000000000004E54001A, 00000000000000004E540018, 00000000000000004E54001D, 00000000000000004E540019, 00000000000000004E540003); sourceTree = "<group>"; };
 		00000000000000004E540003 = {isa = PBXGroup; children = (00000000000000004E540006, 00000000000000004E540007); name = Products; sourceTree = "<group>"; };
 		00000000000000004E540004 = {isa = PBXFileSystemSynchronizedRootGroup; path = App; sourceTree = "<group>"; };
 		00000000000000004E540005 = {isa = PBXFileSystemSynchronizedRootGroup; path = Tunnel; sourceTree = "<group>"; };
 		00000000000000004E540018 = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Suite.entitlements; sourceTree = "<group>"; };
+		00000000000000004E54001A = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Group.swift; sourceTree = "<group>"; };
+		00000000000000004E54001B = {isa = PBXBuildFile; fileRef = 00000000000000004E54001A; };
+		00000000000000004E54001C = {isa = PBXBuildFile; fileRef = 00000000000000004E54001A; };
+		00000000000000004E54001D = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = "Suite-macOS.entitlements"; sourceTree = "<group>"; };
 		00000000000000004E540019 = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "Tunnel-Info.plist"; sourceTree = "<group>"; };
 		00000000000000004E540006 = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Suite.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		00000000000000004E540007 = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = Tunnel.appex; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -20,11 +24,11 @@
 		00000000000000004E540010 = {isa = PBXTargetDependency; target = 00000000000000004E54000A; targetProxy = 00000000000000004E540011; };
 		00000000000000004E540011 = {isa = PBXContainerItemProxy; containerPortal = 00000000000000004E540001; proxyType = 1; remoteGlobalIDString = 00000000000000004E54000A; remoteInfo = Tunnel; };
 
-		00000000000000004E54000B = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		00000000000000004E54000B = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (00000000000000004E54001B); runOnlyForDeploymentPostprocessing = 0; };
 		00000000000000004E54000C = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
 		00000000000000004E54000D = {isa = PBXCopyFilesBuildPhase; buildActionMask = 2147483647; dstPath = ""; dstSubfolderSpec = 13; files = (00000000000000004E540008); name = "Embed the extension"; runOnlyForDeploymentPostprocessing = 0; };
 		00000000000000004E540008 = {isa = PBXBuildFile; fileRef = 00000000000000004E540007; settings = {ATTRIBUTES = (RemoveHeadersOnCopy); }; };
-		00000000000000004E54000E = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		00000000000000004E54000E = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (00000000000000004E54001C); runOnlyForDeploymentPostprocessing = 0; };
 		00000000000000004E54000F = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
 
 		00000000000000004E540012 = {isa = XCConfigurationList; buildConfigurations = (00000000000000004E540013); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
@@ -33,17 +37,20 @@
 		00000000000000004E540013 = {isa = XCBuildConfiguration; name = Release; buildSettings = {
 			ALWAYS_SEARCH_USER_PATHS = NO;
 			CODE_SIGN_ENTITLEMENTS = Suite.entitlements;
+			"CODE_SIGN_ENTITLEMENTS[sdk=macosx*]" = "Suite-macOS.entitlements";
 			CODE_SIGN_STYLE = Automatic;
 			CURRENT_PROJECT_VERSION = 1;
 			GENERATE_INFOPLIST_FILE = YES;
 			IPHONEOS_DEPLOYMENT_TARGET = 16.0;
 			LIBRARY_SEARCH_PATHS = "$(SUITE_LIBRARY)";
+			MACOSX_DEPLOYMENT_TARGET = 13.0;
 			MARKETING_VERSION = 1.0;
 			OTHER_LDFLAGS = ("-lsuite", "-lresolv", "-framework", NetworkExtension);
 			PRODUCT_NAME = "$(TARGET_NAME)";
 			REGISTER_APP_GROUPS = YES;
-			SDKROOT = iphoneos;
+			SDKROOT = auto;
 			SUITE_BUNDLE_ID = org.nethertun.suite;
+			SUPPORTED_PLATFORMS = "iphoneos macosx";
 			SWIFT_COMPILATION_MODE = wholemodule;
 			SWIFT_OBJC_BRIDGING_HEADER = Suite.h;
 			SWIFT_TREAT_WARNINGS_AS_ERRORS = YES;

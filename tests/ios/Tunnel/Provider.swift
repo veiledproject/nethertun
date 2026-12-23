@@ -61,10 +61,7 @@ final class Provider: NEPacketTunnelProvider {
         // A thread of the suite's own: the crate waits on it for handlers
         // that the system delivers elsewhere.
         let thread = Thread {
-            let app = (Bundle.main.bundleIdentifier ?? "").dropLast(".tunnel".count)
-            let folder = FileManager.default.containerURL(
-                forSecurityApplicationGroupIdentifier: "group.\(app)")
-            suite_run(Unmanaged.passUnretained(self).toOpaque(), run, folder?.path ?? "", network)
+            suite_run(Unmanaged.passUnretained(self).toOpaque(), run, groupFolder(), network)
         }
         thread.stackSize = 4 << 20
         thread.start()
@@ -72,10 +69,15 @@ final class Provider: NEPacketTunnelProvider {
 
     /// Answers the app, which sends the number of lines it has, with the
     /// memory the system still leaves this process, in bytes, and the
-    /// lines after those.
+    /// lines after those. macOS sets no such limit.
     override func handleAppMessage(_ message: Data, completionHandler: ((Data?) -> Void)?) {
         let have = String(data: message, encoding: .utf8).flatMap { Int($0) } ?? 0
-        let answer = [String(os_proc_available_memory())] + Records.shared.after(max(have, 0))
+        #if os(iOS)
+            let memory = String(os_proc_available_memory())
+        #else
+            let memory = "-"
+        #endif
+        let answer = [memory] + Records.shared.after(max(have, 0))
         completionHandler?(answer.joined(separator: "\n").data(using: .utf8))
     }
 }

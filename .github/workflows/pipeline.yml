@@ -232,8 +232,10 @@ jobs:
       # An iPhone runs only signed apps, so its build is linked, not run.
       - name: Build and link the tests for an iPhone
         run: cargo test --locked --target aarch64-apple-ios --lib --test suite --no-run
-      - name: Build the suite's app, unsigned
-        run: cargo xtask ios --build
+      - name: Build the suite's app for an iPhone and for a Mac, unsigned
+        run: |
+          cargo xtask ios --build
+          cargo xtask macos --build
       - name: Start a simulator
         run: |
           device=$(xcrun simctl list devices available --json \

@@ -96,18 +96,54 @@ struct SockaddrCtl {
 /// provider, where the setup gave one, carry IP alone and hold no scoped
 /// route, as on iOS.
 pub(crate) fn supported(capability: Capability) -> bool {
+    supported_in(capability, mode())
+}
+
+/// What the program makes its interfaces from, which decides what it may do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mode {
+    /// The system itself, with the system's rights.
+    System,
+    /// A packet tunnel provider's tunnel, with the system's rights.
+    Tunnel,
+    /// A packet tunnel provider's tunnel alone, as in the sandbox of an app's
+    /// Network Extension, which may change nothing else of the system's.
+    Confined,
+}
+
+fn mode() -> Mode {
     let tunnel = matches!(
         crate::setup::tunnel().map(|t| t.0),
         Some(Handed::Apple { .. })
     );
-    supported_in(capability, tunnel)
+    match (tunnel, tunnel && powerless()) {
+        (false, _) => Mode::System,
+        (true, false) => Mode::Tunnel,
+        (true, true) => Mode::Confined,
+    }
 }
 
-/// Answers for an interface of the system's own, or with `tunnel` of a
-/// packet tunnel provider's.
-fn supported_in(capability: Capability, tunnel: bool) -> bool {
+/// Returns whether this process may change nothing of the system's own: it
+/// runs as another account than the system's, or in an app's sandbox.
+fn powerless() -> bool {
+    crate::sys::fdpass::euid() != 0 || shut_out()
+}
+
+/// Returns whether the system keeps this process out of `/var/db`, which holds
+/// the crate's folders: every account may open it, and only an app's sandbox
+/// refuses that.
+pub(crate) fn shut_out() -> bool {
+    File::open("/var/db").is_err_and(|e| e.kind() == io::ErrorKind::PermissionDenied)
+}
+
+fn supported_in(capability: Capability, mode: Mode) -> bool {
     match capability {
-        Capability::CreateNativeTap | Capability::ScopeRoutes => !tunnel,
+        Capability::CreateNativeTap => mode == Mode::System,
+        Capability::ChangeRoutes
+        | Capability::ChangeAddresses
+        | Capability::ChangeResolvers
+        | Capability::ChangeDomainResolvers
+        | Capability::ChangeForwarding => mode != Mode::Confined,
         // macOS keeps a route's MTU, but holds UDP to it on a host route
         // alone; the crate holds to it on its own interfaces.
         Capability::UseRoutingRules
@@ -145,11 +181,7 @@ fn supported_in(capability: Capability, tunnel: bool) -> bool {
         | Capability::ReadResolvers
         | Capability::ReadDomainResolvers
         | Capability::ReadForwarding
-        | Capability::ChangeRoutes
-        | Capability::ChangeAddresses
-        | Capability::ChangeResolvers
-        | Capability::ChangeDomainResolvers
-        | Capability::ChangeForwarding => true,
+        | Capability::ScopeRoutes => true,
     }
 }
 
@@ -353,8 +385,12 @@ fn still(index: u32, name: &str) -> io::Result<bool> {
 }
 
 /// Opens the lock file of `tag`, which one running process at a time
-/// holds; `None` where the system keeps none.
+/// holds; `None` where there is none to hold, as for a program that has a
+/// packet tunnel alone.
 pub(crate) fn tag_lock(tag: u8) -> io::Result<Option<File>> {
+    if mode() == Mode::Confined {
+        return Ok(None);
+    }
     ledger::lock_file(tag)
 }
 
@@ -362,7 +398,12 @@ pub(crate) fn tag_lock(tag: u8) -> io::Result<Option<File>> {
 /// through interfaces that stay. Each line stays in the ledger until what
 /// it names is taken back, so that a run killed part way, or a line whose
 /// undoing fails, leaves the rest for the next run, and the call fails.
+/// A program that has a packet tunnel alone leaves nothing: the tunnel's
+/// settings go with its provider.
 pub(crate) fn cleanup(tag: u8) -> io::Result<()> {
+    if mode() == Mode::Confined {
+        return Ok(());
+    }
     let mut failed = resolver::remove_tagged(tag).err();
     let mut routes: Vec<String> = Vec::new();
     let mut displaced: Vec<String> = Vec::new();
@@ -4128,17 +4169,18 @@ mod tests {
     #[test]
     fn a_packet_tunnel_answers_as_it_takes() {
         for c in Capability::ALL {
-            let alone = supported_in(*c, false);
-            let tunnel = supported_in(*c, true);
+            let [alone, tunnel, confined] =
+                [Mode::System, Mode::Tunnel, Mode::Confined].map(|mode| supported_in(*c, mode));
             match c {
-                Capability::CreateNativeTap | Capability::ScopeRoutes => {
-                    assert!(alone && !tunnel, "{c:?}");
-                }
-                _ => assert_eq!(alone, tunnel, "{c:?}"),
+                Capability::CreateNativeTap => assert!(alone && !tunnel && !confined, "{c:?}"),
+                Capability::ChangeRoutes
+                | Capability::ChangeAddresses
+                | Capability::ChangeResolvers
+                | Capability::ChangeDomainResolvers
+                | Capability::ChangeForwarding => assert!(alone && tunnel && !confined, "{c:?}"),
+                _ => assert!(alone == tunnel && tunnel == confined, "{c:?}"),
             }
         }
-        // A packet tunnel answers as iOS does for what its interfaces hold.
-        assert!(!supported_in(Capability::CreateNativeTap, true));
     }
 
     #[test]
@@ -4151,13 +4193,20 @@ mod tests {
         crate::setup(&crate::Setup::new().with_system_tunnel(system)).unwrap();
         let held = [
             supported(Capability::CreateNativeTap),
-            supported(Capability::ScopeRoutes),
+            supported(Capability::ChangeRoutes),
             supported(Capability::SetDomainResolvers),
         ];
+        // Without the system's rights, a tag is held by nobody, and nothing
+        // is left to clean up.
+        let confined = powerless();
+        if confined {
+            assert!(tag_lock(174).unwrap().is_none());
+            cleanup(174).unwrap();
+        }
         crate::setup(&crate::Setup::new().without_system_tunnel()).unwrap();
-        assert_eq!(held, [false, false, true]);
+        assert_eq!(held, [false, !confined, true]);
         assert!(supported(Capability::CreateNativeTap));
-        assert!(supported(Capability::ScopeRoutes));
+        assert!(supported(Capability::ChangeRoutes));
     }
 
     #[test]

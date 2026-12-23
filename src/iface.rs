@@ -610,19 +610,9 @@ fn one_table(route: &Route, what: &dyn Fn() -> String) -> Result<()> {
 }
 
 /// Fails as [`one_table`] does where interface `index` is an emulated TAP
-/// interface, and with the same kind for a scoped route through a tunnel the
-/// system handed an app, whose routes serve every socket: for the routes the
-/// program adds through it beside its description.
+/// interface: for the routes the program adds through it beside its
+/// description.
 pub(crate) fn emulated_route(index: u32, route: &Route, what: &dyn Fn() -> String) -> Result<()> {
-    if route.is_scoped() && crate::state::mtus(index).is_some_and(|m| m.is_tunnels()) {
-        return Err(Error::new(
-            ErrorKind::Unsupported,
-            format!(
-                "{}: a scoped route through a tunnel the system handed the app is not supported",
-                what()
-            ),
-        ));
-    }
     if crate::state::emulators().iter().any(|(i, _)| *i == index) {
         one_table(route, what)?;
     }
@@ -2346,17 +2336,16 @@ impl Interface {
             && !self.scoped_apart(r)
     }
 
-    /// Returns whether `r` is a scoped route of an app's tunnel on iOS or
-    /// Android. Both let every socket take a route of the tunnel's settings,
-    /// so the crate leaves this one out of them. The sockets bound to the
-    /// tunnel enter it on iOS by the scoped default route iOS keeps on every
-    /// tunnel itself, which no other socket takes, and on Android because
+    /// Returns whether `r` is a scoped route of an app's tunnel on iOS,
+    /// macOS or Android. All let every socket take a route of the tunnel's
+    /// settings, so the crate leaves this one out of them. The sockets bound
+    /// to the tunnel enter it on iOS and macOS by the scoped default route
+    /// the system keeps on every app's tunnel itself, which no other socket
+    /// takes, and on Android because
     /// Linux sends IPv4 from a socket held to an interface straight to it
     /// where it finds no route.
     fn scoped_apart(&self, r: &Route) -> bool {
-        cfg!(any(target_os = "ios", target_os = "android"))
-            && self.system.is_some()
-            && r.is_scoped()
+        self.system.is_some() && r.is_scoped()
     }
 
     /// Returns whether the crate keeps `r` out of a tunnel's settings, or
@@ -2367,8 +2356,8 @@ impl Interface {
 
     /// Returns whether the system has a route through the interface that a
     /// socket bound to it takes to `r`'s destination, waiting for one: iOS
-    /// adds its own to a tunnel after it took the settings. A route the
-    /// interface holds itself, as it does all but an iOS tunnel's scoped
+    /// and macOS add their own to a tunnel after it took the settings. A route
+    /// the interface holds itself, as it does all but an app's tunnel's scoped
     /// ones, is not asked about, nor one on Android, which needs none.
     fn leads(&self, r: &Route) -> bool {
         if !self.scoped_apart(r) || cfg!(target_os = "android") {

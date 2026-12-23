@@ -691,16 +691,14 @@ impl Route {
     ///   take, which keeps them on their way. Where that route leaves by the
     ///   same interface, or none covers the destination, they take the scoped
     ///   route too.
-    /// - **iOS**: the sockets bound to the tunnel take the route iOS keeps for
-    ///   them, with or without this one, and the crate keeps this one from every
-    ///   other socket.
+    /// - **iOS**, and a Network Extension's tunnel on macOS: the sockets bound to
+    ///   the tunnel take the route the system keeps for them, with or without
+    ///   this one, and the crate keeps this one from every other socket.
     /// - **Android**: the same as iOS for IPv4, from Linux 5.7.
     ///
     /// It fails with [`ErrorKind::Unsupported`]:
     ///
     /// - for IPv6 on Android;
-    /// - in a tunnel of a Network Extension on macOS, whose routes serve every
-    ///   socket: see [`crate::Capability::ScopeRoutes`];
     /// - through an emulated TAP interface, whose emulator finds a packet's next
     ///   hop by its destination alone, in one table.
     ///

@@ -650,6 +650,9 @@ fn account() -> String {
     } else if cfg!(target_os = "ios") {
         // The user of every app.
         "mobile".to_string()
+    } else if cfg!(target_os = "macos") && handed() && !stand_in() {
+        // The user the app and its extension run as.
+        std::env::var("USER").unwrap()
     } else if cfg!(target_os = "android") {
         let status = std::fs::read_to_string("/proc/self/status").unwrap();
         status
@@ -3645,7 +3648,11 @@ fn condition(text: &str) -> bool {
     // The README wraps the note: its first line alone is read.
     if text.starts_with("Where the program is not set up with a Network Extension") {
         // The host app that runs the suite hands it the tunnel it has.
-        return HANDED.get().is_none();
+        return !handed();
+    }
+    if text.starts_with("Where the program is not itself an app's Network Extension") {
+        // The stand-in runs as root, outside an app's sandbox.
+        return !handed() || stand_in();
     }
     panic!("the test cannot tell where this holds: {text}");
 }

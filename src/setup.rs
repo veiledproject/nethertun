@@ -197,10 +197,11 @@ impl<'a> Setup<'a> {
     }
 
     /// Gives the crate `folder`, where [`crate::Handover::listen`] and
-    /// [`crate::Handover::receive`] meet by name on iOS: the folder of an
-    /// app group, which an app and its extension alone share.
+    /// [`crate::Handover::receive`] meet by name on iOS, and in an app's
+    /// sandbox on macOS: the folder of an app group, which an app and its
+    /// extension alone share.
     ///
-    /// Every other system ignores it, and meets where [`crate::Handover`] says.
+    /// Every other program ignores it, and meets where [`crate::Handover`] says.
     ///
     /// - **The same in both processes.** Give the path that
     ///   `containerURL(forSecurityApplicationGroupIdentifier:)` returns, or a
@@ -327,7 +328,7 @@ pub(crate) fn tunnel() -> Option<SystemTunnel> {
 }
 
 /// Returns the folder of the handovers by name that [`setup`] gave.
-#[cfg(target_os = "ios")]
+#[cfg(any(target_os = "ios", target_os = "macos"))]
 pub(crate) fn handover_folder() -> Option<PathBuf> {
     HANDOVER_FOLDER
         .lock()

@@ -987,6 +987,7 @@ pub(crate) fn bind_socket() {
                     NoRoute::Refused
                 };
                 let expected = if cfg!(target_os = "ios")
+                    || (cfg!(target_os = "macos") && handed())
                     || (cfg!(any(target_os = "linux", target_os = "android")) && !to.contains(':'))
                 {
                     NoRoute::Enters

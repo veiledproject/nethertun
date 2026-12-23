@@ -28,13 +28,28 @@ struct SuiteApp: App {
             Text(last)
                 .font(asking ? .title : .footnote.monospaced())
                 .padding()
-                .task {
-                    // A locked phone would put the app to sleep mid-run.
-                    UIApplication.shared.isIdleTimerDisabled = true
-                    await suite()
-                }
+                #if os(iOS)
+                    .task {
+                        // A locked phone would put the app to sleep mid-run.
+                        UIApplication.shared.isIdleTimerDisabled = true
+                        await suite()
+                    }
+                #endif
         }
     }
+
+    #if os(macOS)
+        /// Starts at once: macOS may launch the app without a window.
+        init() {
+            let app = self
+            Task { @MainActor in
+                // At a login macOS opens again what ran before it, and would
+                // run the suite once more.
+                NSApplication.shared.disableRelaunchOnLogin()
+                await app.suite()
+            }
+        }
+    #endif
 
     private func say(_ record: String) {
         print("\(tag): \(record)")
@@ -131,7 +146,9 @@ struct SuiteApp: App {
                 let line = String(tagged.dropFirst("record ".count))
                 say(line)
                 if line.hasPrefix("\(run) DONE ") {
-                    print("the least memory left to the extension: \(least >> 20) MiB")
+                    if least != Int.max {
+                        print("the least memory left to the extension: \(least >> 20) MiB")
+                    }
                     fflush(stdout)
                     return true
                 }
@@ -150,10 +167,7 @@ struct SuiteApp: App {
         let words = ask.split(separator: " ", maxSplits: 3).map(String.init)
         DispatchQueue.global().async {
             if words.count == 2, words[0] == "ENGINE" {
-                let app = Bundle.main.bundleIdentifier ?? ""
-                let folder = FileManager.default.containerURL(
-                    forSecurityApplicationGroupIdentifier: "group.\(app)")
-                print("the app as the engine: \(suite_engine(folder?.path ?? "", words[1]))")
+                print("the app as the engine: \(suite_engine(groupFolder(), words[1]))")
                 fflush(stdout)
                 return
             }

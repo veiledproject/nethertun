@@ -177,6 +177,21 @@ fn runs(program: &str, args: &[String]) -> Result<(), String> {
     ))
 }
 
+/// Returns the default route that the system keeps on every packet tunnel
+/// for the sockets bound to it, for each version the tunnel has an address
+/// of, whatever routes its settings name.
+fn scoped_default(version: &str, name: &str) -> Vec<String> {
+    args(&[
+        version,
+        "-ifscope",
+        name,
+        "-net",
+        "default",
+        "-interface",
+        name,
+    ])
+}
+
 /// Returns the addresses and routes `settings` gives the utun `name`.
 fn described(settings: Id, name: &str) -> Held {
     let read = |path: &str| values(settings, path);
@@ -187,6 +202,7 @@ fn described(settings: Id, name: &str) -> Held {
     {
         next.addresses
             .insert(args(&["inet", address, address, "netmask", mask]));
+        next.routes.insert(scoped_default("-inet", name));
     }
     for (address, len) in read("IPv6Settings.addresses")
         .iter()
@@ -194,6 +210,7 @@ fn described(settings: Id, name: &str) -> Held {
     {
         next.addresses
             .insert(args(&["inet6", address, "prefixlen", len]));
+        next.routes.insert(scoped_default("-inet6", name));
     }
     for (to, mask) in read("IPv4Settings.includedRoutes.destinationAddress")
         .iter()
@@ -448,6 +465,11 @@ fn ask(what: &str) {
             });
         }
         ["SEND", address, port, payload] => {
+            // `<address>@<interface>` is from a socket bound to it.
+            let (address, bound) = match address.split_once('@') {
+                Some((address, name)) => (address, Some(name)),
+                None => (address, None),
+            };
             let any = if address.contains(':') {
                 "[::]:0"
             } else {
@@ -455,6 +477,11 @@ fn ask(what: &str) {
             };
             let socket = UdpSocket::bind(any).unwrap();
             let _ = socket.set_ttl(1);
+            if let Some(name) = bound {
+                let all = nethertun::system::interfaces().unwrap();
+                let to = all.iter().find(|i| i.name == name).unwrap();
+                nethertun::system::bind(&socket, to.index).unwrap();
+            }
             // Where no route leads there, the system says so, and the
             // scenario sees that nothing came.
             let _ = socket.send_to(payload.as_bytes(), (address, port.parse().unwrap()));

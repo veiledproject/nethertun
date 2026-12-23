@@ -35,10 +35,12 @@ use crate::{Capability, supported};
 /// | Linux, macOS | root |
 /// | Windows | an elevated administrator, or the system |
 /// | Android | the app's own user, or the system's account |
-/// | iOS | the packet tunnel provider, with the folder of the app group given to [`crate::Setup::with_handover_folder`] in both processes |
+/// | iOS, and an app's Network Extension on macOS | the packet tunnel provider, with the folder of the app group given to [`crate::Setup::with_handover_folder`] in both processes |
 ///
 /// On iOS every app runs as the user `mobile`, which is the account to name:
-/// the group's folder is what keeps other apps out.
+/// the group's folder is what keeps other apps out. On macOS name the user who
+/// runs the app. An app there without a sandbox meets its extension at a path in
+/// that folder, with [`Handover::listen_at`] and [`Handover::receive_at`].
 ///
 /// # A helper without root
 ///

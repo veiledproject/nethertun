@@ -16,6 +16,7 @@ unsafe extern "C" {
     /// that of `suite_record`.
     fn suite_ask(what: *const c_char);
     /// Returns how many seconds ago the app last asked for the records.
+    #[cfg(target_os = "ios")]
     fn suite_silent() -> f64;
 }
 
@@ -28,6 +29,7 @@ fn log(_failure: bool, line: &str) {
 
 /// Returns how long the app has asked for nothing, as while the phone
 /// sleeps.
+#[cfg(target_os = "ios")]
 fn silent() -> std::time::Duration {
     // SAFETY: takes nothing and returns a number.
     let seconds = unsafe { suite_silent() };
@@ -86,12 +88,16 @@ pub unsafe extern "C" fn suite_run(
     share(unsafe { CStr::from_ptr(folder) });
     // SAFETY: the string is valid for the call, as the caller promises.
     let run = unsafe { CStr::from_ptr(run) };
-    let _ = host::scenarios::network::SILENT.set(silent);
+    #[cfg(target_os = "ios")]
     let all = if network {
+        let _ = host::scenarios::network::SILENT.set(silent);
         host::scenarios::network::ALL
     } else {
         host::scenarios::ALL
     };
+    // Those checks are a phone's alone.
+    #[cfg(not(target_os = "ios"))]
+    let all = if network { &[] } else { host::scenarios::ALL };
     host::run(log, run.to_str().ok(), all, Some(ask), || {
         // SAFETY: the provider is valid for the call, as the caller
         // promises; the crate retains it.

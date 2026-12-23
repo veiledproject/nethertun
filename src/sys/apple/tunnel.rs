@@ -260,7 +260,7 @@ impl Tunnel {
 /// settings checked hold every route of the description at once, as when no
 /// route of the system's holds any destination back.
 pub(crate) fn check_reserve(config: &crate::Config) -> io::Result<()> {
-    // iOS's own scoped default route, which the scoped routes stand on, is
+    // The system's own scoped default route, which the scoped routes stand on, is
     // there for the versions the tunnel has an address of.
     let version = |r: &Route| r.destination().address().is_ipv6();
     if let Some(r) = config.routes.iter().filter(|r| r.is_scoped()).find(|r| {
