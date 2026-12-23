@@ -17,7 +17,7 @@
 
 use std::ffi::c_int;
 use std::fs::File;
-use std::io::{self, Read, Write};
+use std::io::{self, IoSlice, IoSliceMut, Read, Write};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd, RawFd};
 use std::time::Duration;
 
@@ -325,9 +325,13 @@ impl Utun {
     }
 
     pub(crate) fn read(&self, buf: &mut [u8]) -> io::Result<usize> {
-        let mut with_family = vec![0u8; buf.len() + 4];
+        // The family before the packet is read beside it, so that the packet
+        // comes straight into `buf`: one longer than `buf` is cut, as a read of
+        // a TUN device on Linux cuts it.
+        let mut family = [0; 4];
         loop {
-            let n = (&self.file).read(&mut with_family)?;
+            let mut into = [IoSliceMut::new(&mut family), IoSliceMut::new(buf)];
+            let n = (&self.file).read_vectored(&mut into)?;
             // Nothing at all is the end of the tunnel, not a packet to skip.
             if n == 0 {
                 return Err(io::Error::new(
@@ -335,15 +339,9 @@ impl Utun {
                     "the utun ended",
                 ));
             }
-            if n <= 4 {
-                continue;
+            if n > 4 {
+                return Ok((n - 4).min(buf.len()));
             }
-            // A packet longer than `buf` is cut, as a read of a TUN device
-            // on Linux cuts it.
-            let packet = &with_family[4..n];
-            let len = packet.len().min(buf.len());
-            buf[..len].copy_from_slice(&packet[..len]);
-            return Ok(len);
         }
     }
 
@@ -358,11 +356,9 @@ impl Utun {
                 ));
             }
         };
-        let mut out = Vec::with_capacity(packet.len() + 4);
-        out.extend_from_slice(&family.to_be_bytes());
-        out.extend_from_slice(packet);
-        let n = (&self.file).write(&out)?;
-        if n != out.len() {
+        let family = family.to_be_bytes();
+        let n = (&self.file).write_vectored(&[IoSlice::new(&family), IoSlice::new(packet)])?;
+        if n != packet.len() + 4 {
             return Err(io::Error::other("the device took part of a packet"));
         }
         Ok(())

@@ -57,6 +57,9 @@ const PF_SYSTEM: c_int = 32;
 const AF_SYSTEM: u8 = 32;
 const AF_SYS_CONTROL: u16 = 2;
 const SYSPROTO_CONTROL: c_int = 2;
+
+/// `UTUN_OPT_MAX_PENDING_PACKETS` in `<net/if_utun.h>`.
+const UTUN_OPT_MAX_PENDING_PACKETS: c_int = 16;
 const SOCK_DGRAM: c_int = 2;
 /// `CTLIOCGINFO`, `_IOWR('N', 3, struct ctl_info)` in `<sys/kern_control.h>`.
 const CTLIOCGINFO: c_ulong = 0xc064_4e03;
@@ -236,7 +239,46 @@ fn utun() -> io::Result<(File, String)> {
     }
     let name = ne::utun_of(owned.as_raw_fd())
         .ok_or_else(|| io::Error::other("the kernel gave the utun no name of a utun"))?;
+    let _ = let_wait(&owned, WAITING);
     Ok((File::from(owned), name))
+}
+
+/// How many packets wait in a utun's socket to be read. The kernel's own
+/// number is one: each read then waits for a thread of the kernel to bring the
+/// next packet, which takes five times as long as the read itself. The socket's
+/// buffer holds 512 KiB, and drops what does not fit, so the packets are few
+/// enough to fit at any MTU.
+const WAITING: c_int = 4;
+
+/// Sets how many packets wait in the utun's socket to be read, which changes
+/// its speed alone.
+fn let_wait(utun: &OwnedFd, packets: c_int) -> io::Result<()> {
+    unsafe extern "C" {
+        fn setsockopt(
+            socket: c_int,
+            level: c_int,
+            option: c_int,
+            value: *const c_void,
+            length: u32,
+        ) -> c_int;
+    }
+    const LENGTH: u32 = 4;
+    let value: *const c_void = (&raw const packets).cast();
+    // SAFETY: `setsockopt` reads `LENGTH` bytes at the pointer, which are those
+    // of `packets`, live for the call; it writes nothing of ours.
+    let r = unsafe {
+        setsockopt(
+            utun.as_raw_fd(),
+            SYSPROTO_CONTROL,
+            UTUN_OPT_MAX_PENDING_PACKETS,
+            value,
+            LENGTH,
+        )
+    };
+    if r < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 /// Returns the index of the interface `name`, which the system has.
@@ -4014,6 +4056,42 @@ impl Watch {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The packets that wait to be read fit in the socket's buffer, which
+    /// drops the others, at the largest MTU.
+    #[test]
+    #[ignore = "changes the machine: run it in a virtual machine"]
+    fn the_packets_that_wait_fit_in_the_sockets_buffer() {
+        unsafe extern "C" {
+            fn getsockopt(
+                socket: c_int,
+                level: c_int,
+                option: c_int,
+                value: *mut c_void,
+                length: *mut u32,
+            ) -> c_int;
+        }
+        const SOL_SOCKET: c_int = 0xffff;
+        const SO_RCVBUF: c_int = 0x1002;
+        if std::env::var_os("NETHERTUN_ROOT").is_none() {
+            return;
+        }
+        let (utun, _) = utun().unwrap();
+        let held = |level, option| {
+            let (mut value, mut length): (c_int, u32) = (0, 4);
+            let (v, l) = ((&raw mut value).cast(), &raw mut length);
+            // SAFETY: `getsockopt` writes at most `length` bytes at the
+            // pointer, which are those of `value`, and the length itself.
+            let r = unsafe { getsockopt(utun.as_raw_fd(), level, option, v, l) };
+            assert_eq!(r, 0, "{}", io::Error::last_os_error());
+            value
+        };
+        assert_eq!(
+            held(SYSPROTO_CONTROL, UTUN_OPT_MAX_PENDING_PACKETS),
+            WAITING
+        );
+        assert!(held(SOL_SOCKET, SO_RCVBUF) >= WAITING * (65_535 + 4));
+    }
 
     #[test]
     fn the_kernels_layouts_hold() {
