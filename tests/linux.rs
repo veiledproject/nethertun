@@ -2802,11 +2802,8 @@ fn in_namespace<T: Send>(name: &str, f: impl FnOnce() -> T + Send) -> T {
     })
 }
 
-/// Runs `f` with systemd-resolved stopped and its folder out of the way,
-/// so that `/etc/resolv.conf` holds the resolvers, and starts it again.
-fn without_resolved(f: impl FnOnce()) {
-    const RUNS: &str = "/run/systemd/resolve";
-    const ASIDE: &str = "/run/systemd/resolve-aside";
+/// Runs `f` with systemd-resolved stopped, and starts it again.
+fn while_stopped(f: impl FnOnce()) {
     let systemctl = |what: &str| {
         let done = Command::new("systemctl")
             .args([what, "systemd-resolved"])
@@ -2814,13 +2811,29 @@ fn without_resolved(f: impl FnOnce()) {
         assert!(done.unwrap().success(), "{what}");
     };
     systemctl("stop");
-    std::fs::rename(RUNS, ASIDE).unwrap();
     let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
-    std::fs::rename(ASIDE, RUNS).unwrap();
+    // systemd refuses to start a service again and again in a short time,
+    // as several tests in a row do, until its count is reset.
+    systemctl("reset-failed");
     systemctl("start");
     if let Err(p) = ran {
         std::panic::resume_unwind(p);
     }
+}
+
+/// Runs `f` with systemd-resolved stopped and its folder out of the way,
+/// so that `/etc/resolv.conf` holds the resolvers, and starts it again.
+fn without_resolved(f: impl FnOnce()) {
+    const RUNS: &str = "/run/systemd/resolve";
+    const ASIDE: &str = "/run/systemd/resolve-aside";
+    while_stopped(|| {
+        std::fs::rename(RUNS, ASIDE).unwrap();
+        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+        std::fs::rename(ASIDE, RUNS).unwrap();
+        if let Err(p) = ran {
+            std::panic::resume_unwind(p);
+        }
+    });
 }
 
 #[test]
@@ -3835,21 +3848,92 @@ fn a_stopped_systemd_resolved_is_not_supported() {
     if !in_container() || std::env::var_os("NETHERTUN_RESOLVED").is_none() {
         return;
     }
-    let systemctl = |verb: &str| {
-        let done = Command::new("systemctl")
-            .args([verb, "systemd-resolved"])
-            .status();
-        assert!(done.unwrap().success(), "{verb}");
+    assert!(supported(Capability::DisableLocalNames));
+    while_stopped(|| {
+        assert!(std::path::Path::new("/run/systemd/resolve").is_dir());
+        assert!(!supported(Capability::DisableLocalNames));
+        let made = Tun::create(&Config::new("nt-stop0").without_local_names()).map(drop);
+        assert_eq!(made.unwrap_err().kind(), ErrorKind::Unsupported);
+        nethertun::resolver::list().unwrap();
+    });
+    assert!(supported(Capability::DisableLocalNames));
+}
+
+/// While systemd-resolved is stopped, `apply` changes what does not need it
+/// and refuses what does before it changes anything. The interface has its
+/// settings again once it starts.
+#[test]
+#[ignore = "changes the machine: run by `cargo xtask linux`"]
+fn apply_changes_the_rest_while_systemd_resolved_is_stopped() {
+    if !in_container() || std::env::var_os("NETHERTUN_RESOLVED").is_none() {
+        return;
+    }
+    let servers = |last: u8| {
+        Resolvers::new([std::net::Ipv4Addr::new(10, 76, 0, last).into()])
+            .with_domain("corp.example")
     };
-    assert!(supported(Capability::DisableLocalNames));
-    systemctl("stop");
-    let left = std::path::Path::new("/run/systemd/resolve").is_dir();
-    let stopped = supported(Capability::DisableLocalNames);
-    let made = Tun::create(&Config::new("nt-stop0").without_local_names()).map(drop);
-    let listed = nethertun::resolver::list().map(drop);
-    systemctl("start");
-    assert!(left && !stopped);
-    assert_eq!(made.unwrap_err().kind(), ErrorKind::Unsupported);
-    listed.unwrap();
-    assert!(supported(Capability::DisableLocalNames));
+    let plain = Config::new("nt-stop1").with_address("10.76.0.1/24".parse().unwrap());
+    let named = plain.clone().with_resolvers(servers(53));
+    let held = named.clone().without_local_names();
+    let more = held
+        .clone()
+        .with_address("10.76.1.1/24".parse().unwrap())
+        .with_route(Route::new("10.76.2.0/24".parse().unwrap()));
+    let tun = Tun::create(&held).unwrap();
+    let link = tun.index().to_string();
+    let has = |a: &str| {
+        system::addresses()
+            .unwrap()
+            .iter()
+            .any(|x| x.index == tun.index() && x.address.to_string() == a)
+    };
+    while_stopped(|| {
+        tun.apply(&held).unwrap();
+        tun.apply(&more).unwrap();
+        assert!(has("10.76.1.1/24"));
+        // Local names back on, other servers, and another tag for them.
+        for refused in [
+            named.clone(),
+            held.clone().with_resolvers(servers(54)),
+            held.clone().with_tag(Tag::new(245).unwrap()),
+        ] {
+            let e = tun.apply(&refused).unwrap_err();
+            assert_eq!(e.kind(), ErrorKind::Unsupported, "{e}");
+            assert!(has("10.76.1.1/24"), "changed before it failed: {e}");
+            assert_eq!(tun.config(), more);
+        }
+    });
+    let said = |what: &str| resolvectl(&[what, &link]);
+    for what in ["llmnr", "mdns"] {
+        assert!(said(what).ends_with(": no\n"), "{}", said(what));
+    }
+    assert!(said("dns").contains("10.76.0.53"), "{}", said("dns"));
+    // What was refused goes through now.
+    tun.apply(&plain).unwrap();
+    assert!(!said("llmnr").ends_with(": no\n"), "{}", said("llmnr"));
+    assert!(!said("dns").contains("10.76.0.53"), "{}", said("dns"));
+}
+
+/// An interface whose systemd-resolved is gone with its settings has none to
+/// put back.
+#[test]
+#[ignore = "changes the machine: run by `cargo xtask linux`"]
+fn local_names_need_no_putting_back_once_systemd_resolved_is_gone() {
+    if !in_container() || std::env::var_os("NETHERTUN_RESOLVED").is_none() {
+        return;
+    }
+    let plain = Config::new("nt-stop2").with_address("10.76.4.1/24".parse().unwrap());
+    let tun = Tun::create(&plain.clone().without_local_names()).unwrap();
+    without_resolved(|| {
+        // A change that fails leaves the description as it was.
+        let unreachable =
+            Route::new("10.76.5.0/24".parse().unwrap()).with_gateway("10.77.0.1".parse().unwrap());
+        let e = tun
+            .apply(&plain.clone().with_route(unreachable))
+            .unwrap_err();
+        assert!(!e.to_string().contains("resolvectl"), "{e}");
+        assert!(tun.config().is_without_local_names());
+        tun.apply(&plain).unwrap();
+    });
+    assert!(!tun.config().is_without_local_names());
 }

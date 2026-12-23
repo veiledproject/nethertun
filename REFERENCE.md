@@ -401,6 +401,16 @@ If another program changed those settings, `apply` cannot change the resolvers
 and a set cannot move between links: both fail with `Refused`. Take the sets
 back with `resolver::remove`, waiting sets first.
 
+While systemd-resolved is stopped, `apply` still changes everything else of
+an interface whose DNS servers or local names it holds:
+
+| The new description | While systemd-resolved is stopped |
+|---------------------|-----------------------------------|
+| Keeps `without_local_names` and the same DNS servers | Succeeds. systemd-resolved keeps both, and uses them again when it starts |
+| Adds or drops `without_local_names` | Fails with `Unsupported`, before anything changes |
+| Gives other DNS servers, or the same under another tag | Needs what `Capability::SetResolvers` and `Capability::SetDomainResolvers` say |
+| Drops the DNS servers | Starts systemd-resolved to take them back, and fails where the system cannot start it |
+
 ### `/etc/resolv.conf`
 
 Without systemd-resolved, Nethertun writes the servers in

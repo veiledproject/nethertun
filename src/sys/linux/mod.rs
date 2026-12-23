@@ -2673,7 +2673,9 @@ impl Interface {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if on {
-                if let Some(held) = before.as_ref() {
+                if let Some(held) = before.as_ref()
+                    && !resolved::gone()
+                {
                     resolved::restore_local_names(self.index, held)?;
                 }
                 *before = None;
@@ -2692,6 +2694,26 @@ impl Interface {
                 "an app cannot turn off lookups of local names on its tunnel",
             ))
         }
+    }
+
+    /// Fails with [`io::ErrorKind::Unsupported`] where the lookups of local
+    /// names cannot be put back: while systemd-resolved is stopped it keeps
+    /// the interface's settings for when it starts, and asking it to change
+    /// them would start it. Once it is gone, there are none to put back.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn check_local_names_back(&self) -> io::Result<()> {
+        let held = self
+            .local_names
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_some();
+        if !held || resolved::runs() || resolved::gone() {
+            return Ok(());
+        }
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "systemd-resolved, which keeps them, does not run",
+        ))
     }
 
     /// Returns how systemd-resolved looks local names up on the interface,

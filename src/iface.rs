@@ -430,7 +430,12 @@ fn preflight(config: &Config) -> Result<()> {
 /// Fails with [`ErrorKind::Unsupported`] where `config` asks for what the
 /// system cannot do, before anything changes: a change that failed on it
 /// part way would have staged the rest in a tunnel the system hands an app.
-fn capable(config: &Config, name: &str) -> Result<()> {
+///
+/// Resolvers and lookups of local names that `held`, the description the
+/// interface holds, has already are not asked for again: the system may have
+/// lost the capability since, as Linux does when systemd-resolved stops, and
+/// that is no reason to refuse a change of anything else.
+fn capable(config: &Config, held: Option<&Config>, name: &str) -> Result<()> {
     for route in &config.routes {
         crate::route::tables(route)?;
         if route.is_scoped() {
@@ -448,14 +453,17 @@ fn capable(config: &Config, name: &str) -> Result<()> {
             }
         }
     }
-    if let Some(r) = &config.resolvers {
+    // A new tag gives the system the resolvers again.
+    if let Some(r) = &config.resolvers
+        && held.is_none_or(|h| h.resolvers != config.resolvers || h.tag != config.tag)
+    {
         let what = format!("{name}: its resolvers");
         crate::needs(crate::Capability::SetResolvers, &what)?;
         if !r.domains().is_empty() {
             crate::needs(crate::Capability::SetDomainResolvers, &what)?;
         }
     }
-    if config.local_names_off {
+    if config.local_names_off && held.is_none_or(|h| !h.local_names_off) {
         let what = format!("{name}: keeping the lookups of local names off");
         crate::needs(crate::Capability::DisableLocalNames, &what)?;
     }
@@ -850,7 +858,7 @@ impl Interface {
         config.check()?;
         let config = &config.with_networks()?;
         reachable(config, &config.name)?;
-        capable(config, &config.name)?;
+        capable(config, None, &config.name)?;
         if system.is_some() {
             #[cfg(any(target_os = "android", target_os = "macos", target_os = "ios"))]
             sys::check_tunnel(config)
@@ -1118,8 +1126,11 @@ impl Interface {
         }
         // Where the system does not say, they are turned off again. A
         // description without this has them put back, each that is off.
+        // While nothing runs that looks them up, there is nothing to repair:
+        // systemd-resolved keeps the setting for when it starts.
         if old.local_names_off
             && new.local_names_off
+            && crate::supported(crate::Capability::DisableLocalNames)
             && !self.sys.local_names_off().is_ok_and(|off| off)
         {
             old.local_names_off = false;
@@ -1214,7 +1225,16 @@ impl Interface {
             ));
         }
         reachable(config, &self.name())?;
-        capable(config, &self.name())?;
+        capable(config, Some(current), &self.name())?;
+        #[cfg(target_os = "linux")]
+        if current.local_names_off && !config.local_names_off {
+            self.sys.check_local_names_back().map_err(|e| {
+                Error::system(
+                    format!("{}: putting the lookups of local names back", self.name()),
+                    e,
+                )
+            })?;
+        }
         // Linux drops the interface's IPv6 addresses and routes at
         // once below 1280, even those outside the description.
         #[cfg(target_os = "linux")]
@@ -1724,14 +1744,21 @@ impl Interface {
         let context = |e: std::io::Error, what: &str| Error::system(format!("{name}: {what}"), e);
         // Before the interface has an address to ask or answer from.
         if new.local_names_off != old.local_names_off {
+            // Asking a systemd-resolved that does not run would start it.
+            // One that went took the settings with it, so an undoing has
+            // none to give back.
+            let runs = crate::supported(crate::Capability::DisableLocalNames);
             #[cfg(target_os = "linux")]
-            if !steps.undoing {
+            if !steps.undoing && runs {
                 steps.reached.lookups_before = self.sys.local_names().ok();
             }
-            let set = self
-                .sys
-                .set_local_names(!new.local_names_off)
-                .map_err(|e| context(e, "setting the lookups of local names"));
+            let set = if steps.undoing && !runs {
+                Ok(())
+            } else {
+                self.sys
+                    .set_local_names(!new.local_names_off)
+                    .map_err(|e| context(e, "setting the lookups of local names"))
+            };
             steps.reached.config.local_names_off = new.local_names_off;
             steps.take(set)?;
         }

@@ -8,6 +8,17 @@ in a way that breaks code raises the minor version (0.1 to 0.2), and a
 patch release (0.1.0 to 0.1.1) breaks nothing. Raising the oldest
 supported Rust is not counted as breaking.
 
+## [0.1.2] - Unreleased
+
+### Fixed
+
+- `apply` changes the addresses, routes and other settings of an interface on
+  Linux while systemd-resolved is stopped, where the description keeps its DNS
+  servers and `without_local_names`. It failed with `Unsupported`.
+- `apply` of a description that drops `without_local_names` no longer starts a
+  systemd-resolved that was stopped. It fails with `Unsupported` before
+  anything changes.
+
 ## [0.1.1] - 2026-12-23
 
 Interfaces close from any thread, choose their order against the machine's own

@@ -1455,6 +1455,9 @@ impl Config {
     /// - It holds from before the interface has its first address, and whatever
     ///   resolvers the interface has.
     /// - Without it, the interface follows the system's own settings.
+    /// - While systemd-resolved is stopped, a running interface keeps it, and
+    ///   applying a description that adds or drops it fails with
+    ///   [`ErrorKind::Unsupported`].
     /// - It is about the system alone. Another program that answers for the
     ///   machine, such as Avahi, has settings of its own.
     /// - Where the system has no such setting for one interface, making the
