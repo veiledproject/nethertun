@@ -769,7 +769,9 @@ pub(crate) fn check_resolver_move(index: u32, given: &crate::order::Given) -> io
             Ok(name) if name != h.name => continue,
             Ok(_) => {}
         }
-        if h.set.as_ref() != Some(&Before::read(i)?) {
+        let now = Before::read(i)?;
+        // A link whose servers are gone holds no lease to write over.
+        if !now.servers.is_empty() && h.set.as_ref() != Some(&now) {
             return Err(io::Error::new(
                 io::ErrorKind::ResourceBusy,
                 format!(
@@ -779,6 +781,20 @@ pub(crate) fn check_resolver_move(index: u32, given: &crate::order::Given) -> io
         }
     }
     Ok(())
+}
+
+/// Returns whether the link `index`, whose resolvers the crate set, holds no
+/// server any more, as after `resolvectl revert`. A systemd-resolved that is
+/// stopped is not started to ask it.
+pub(crate) fn emptied(index: u32) -> io::Result<bool> {
+    let held = HELD
+        .lock()
+        .map_err(|_| io::Error::other("the resolvers were poisoned"))?;
+    if !held.contains_key(&index) || !runs() {
+        return Ok(false);
+    }
+    let said = resolvectl(&["dns".to_string(), index.to_string()])?;
+    Ok(listed(index, &said)?.is_empty())
 }
 
 /// Sets the resolvers of the link `index`, named `name`, or with `None`
@@ -1105,11 +1121,14 @@ pub(crate) fn system() -> io::Result<Vec<SystemResolvers>> {
         });
     }
     if !servers.is_empty() {
+        // The crate writes the file only where systemd-resolved does not run.
+        let own = !runs && crate::order::gave(None, &servers, &[]);
         out.push(SystemResolvers {
             interface: String::new(),
             index: 0,
             servers,
             domains: Vec::new(),
+            own,
         });
     }
     Ok(out)
@@ -1162,6 +1181,7 @@ fn links_servers(dns: &str, domain: &str, default_route: &str) -> io::Result<Vec
             interface: interface.clone(),
             index,
             servers: servers.clone(),
+            own: crate::order::gave(Some(index), &servers, &domains),
             domains,
         };
         if every {

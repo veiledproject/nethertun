@@ -963,6 +963,8 @@ fn adapters(list: &[u8], base: usize) -> io::Result<Vec<crate::resolver::SystemR
             index,
             servers,
             domains: Vec::new(),
+            // The crate sets rules, and no adapter's servers.
+            own: false,
         });
     }
     Ok(out)

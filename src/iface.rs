@@ -17,29 +17,107 @@ use crate::sys;
 /// routes an administrator added.
 pub(crate) const UNTAGGED: u8 = 4;
 
-/// An interface as its [`crate::Tun`] or [`crate::Tap`] owns it, which goes
-/// when this drops.
+/// An interface as its [`crate::Tun`] or [`crate::Tap`] owns it, with its
+/// device, which go when this drops.
 ///
-/// On Windows a thread that gives a restarted adapter its settings again
-/// holds the interface while it does. The drop has it end, and waits for it.
+/// Another thread holds them for a while in two cases:
+///
+/// - On Windows, one gives a restarted adapter its settings again, and
+///   anywhere one looks for the interfaces of another tag. The drop waits for
+///   it.
+/// - One undoes the interface's tag, and closes the interface itself: it has
+///   gone once the undoing ends.
 #[derive(Debug)]
 pub(crate) struct Owned {
     interface: Arc<Interface>,
+    pub(crate) device: Arc<Device>,
+    /// Last, so that an undoing waits until the interface and its device are
+    /// gone.
+    going: crate::undo::Going,
 }
 
-/// The interfaces the program owns, for [`again`].
-#[cfg(windows)]
-static OWNED: Mutex<Vec<std::sync::Weak<Interface>>> = Mutex::new(Vec::new());
+/// An interface the program owns, with its device.
+type Listed = (std::sync::Weak<Interface>, std::sync::Weak<Device>);
+
+/// The interfaces the program owns, for [`again`] and [`marked`].
+static OWNED: Mutex<Vec<Listed>> = Mutex::new(Vec::new());
+
+fn owned() -> std::sync::MutexGuard<'static, Vec<Listed>> {
+    OWNED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// An interface the program owns, held for the undoing of its tag.
+pub(crate) struct Made {
+    /// First, so that whoever waits to hold the interface alone holds its
+    /// device alone too.
+    device: Arc<Device>,
+    interface: Arc<Interface>,
+}
+
+impl Made {
+    /// Has every read, write and wait on the interface end.
+    pub(crate) fn closing(&self) {
+        self.device.closing();
+    }
+
+    /// Closes the interface, as [`crate::Tun::close`] does.
+    pub(crate) fn close(&self) -> Result<()> {
+        close(&self.interface, &self.device)
+    }
+}
+
+/// Returns the interfaces the program owns that are marked `tag`, for its
+/// undoing.
+pub(crate) fn marked(tag: crate::Tag) -> Vec<Made> {
+    // Each is let go of only outside the list's lock: that may be what drops
+    // it.
+    let all: Vec<Made> = {
+        let owned = owned();
+        let held = |(i, d): &Listed| {
+            let (interface, device) = (i.upgrade()?, d.upgrade()?);
+            // Under the lock, which a drop takes first: a drop that waits for
+            // other threads sees that this one is not to be waited for.
+            if interface.config().tag == Some(tag) {
+                interface.undoing.store(true, Ordering::Release);
+            }
+            Some(Made { device, interface })
+        };
+        owned.iter().filter_map(held).collect()
+    };
+    all.into_iter()
+        .filter(|m| m.interface.undoing.load(Ordering::Acquire))
+        .filter(|m| m.interface.config().tag == Some(tag))
+        .collect()
+}
+
+/// Closes `interface` and `device`, its device, as [`crate::Tun::close`]
+/// says.
+fn close(interface: &Interface, device: &Device) -> Result<()> {
+    // Before anything waits: a reader's waker may call back into the crate,
+    // and a change in progress ends sooner.
+    device.closing();
+    #[cfg(windows)]
+    interface.sys.closing();
+    interface.close(device)
+}
 
 impl Owned {
-    fn new(interface: Interface) -> Owned {
+    fn new(interface: Interface, device: Device) -> Owned {
         let interface = Arc::new(interface);
-        #[cfg(windows)]
-        OWNED
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push(Arc::downgrade(&interface));
-        Owned { interface }
+        let device = Arc::new(device);
+        owned().push((Arc::downgrade(&interface), Arc::downgrade(&device)));
+        Owned {
+            interface,
+            device,
+            going: crate::undo::Going::default(),
+        }
+    }
+
+    /// Closes the interface and its device, as [`crate::Tun::close`] says.
+    pub(crate) fn close(&self) -> Result<()> {
+        close(&self.interface, &self.device)
     }
 }
 
@@ -51,40 +129,19 @@ impl std::ops::Deref for Owned {
     }
 }
 
-impl Owned {
-    /// Closes the interface and `device`, its device, as [`crate::Tun::close`]
-    /// says.
-    pub(crate) fn close(&self, device: &Device) -> Result<()> {
-        // Before anything waits: a reader's waker may call back into the
-        // crate, and a change in progress ends sooner.
-        device.closing();
-        #[cfg(windows)]
-        self.unlist();
-        self.interface.close(device)
-    }
-
-    /// Takes the interface from those [`again`] finds, and has a wait of a
-    /// thread it runs on end.
-    #[cfg(windows)]
-    fn unlist(&self) {
-        let mine = Arc::downgrade(&self.interface);
-        OWNED
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .retain(|i| !i.ptr_eq(&mine));
-        self.interface.sys.closing();
-    }
-}
-
-#[cfg(windows)]
 impl Drop for Owned {
     fn drop(&mut self) {
-        self.unlist();
-        // The interface goes as this returns, not later with the thread,
-        // which takes it from the list alone. Each wait of the thread's is
-        // bounded.
-        while Arc::strong_count(&self.interface) > 1 {
-            std::thread::sleep(std::time::Duration::from_millis(5));
+        self.going.begin(self.interface.config().tag);
+        let mine = Arc::downgrade(&self.interface);
+        owned().retain(|(i, _)| !i.ptr_eq(&mine));
+        #[cfg(windows)]
+        self.interface.sys.closing();
+        // The interface goes as this returns, not later with the thread, which
+        // takes it from the list alone. Each wait of the thread's is bounded.
+        while Arc::strong_count(&self.interface) > 1
+            && !self.interface.undoing.load(Ordering::Acquire)
+        {
+            std::thread::sleep(std::time::Duration::from_millis(1));
         }
     }
 }
@@ -96,12 +153,10 @@ impl Drop for Owned {
 #[cfg(windows)]
 pub(crate) fn again(index: u32) {
     let find = || {
-        OWNED
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .iter()
-            .filter_map(std::sync::Weak::upgrade)
-            .find(|i| i.index() == index)
+        let all: Vec<Arc<Interface>> = owned().iter().filter_map(|(i, _)| i.upgrade()).collect();
+        // One that closed may have had an index that is another's now.
+        all.into_iter()
+            .find(|i| i.index() == index && !i.retired.load(Ordering::Acquire))
     };
     // One still being made is owned a moment later.
     for _ in 0..100 {
@@ -173,6 +228,8 @@ pub(crate) struct Interface {
     left: Mutex<Left>,
     /// Whether the program closed the interface, and it is gone.
     closed: AtomicBool,
+    /// Whether an undoing of the interface's tag held it.
+    undoing: AtomicBool,
 }
 
 /// What closing an interface has not taken back from the system yet.
@@ -305,18 +362,22 @@ fn mac_of(name: &str) -> [u8; 6] {
 /// The tag's lock is taken first and kept only once the cleanup succeeds:
 /// where it fails, the lock goes with it, and the next call takes it again
 /// and cleans anew.
-pub(crate) fn clean(tag: Option<crate::Tag>) -> Result<()> {
+///
+/// The call with the tag is in progress while what this returns lives. It
+/// fails where the program undid the tag.
+pub(crate) fn clean(tag: Option<crate::Tag>) -> Result<crate::undo::Pass> {
     #[cfg(target_os = "linux")]
     here()?;
+    let pass = crate::undo::Pass::begin(tag)?;
     let Some(tag) = tag else {
-        return Ok(());
+        return Ok(pass);
     };
     let mut cleaned = CLEANED
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let done = &mut cleaned[usize::from(tag.get())];
     if *done {
-        return Ok(());
+        return Ok(pass);
     }
     let held = hold(tag.get())?;
     fault(Step::Clean)
@@ -333,7 +394,14 @@ pub(crate) fn clean(tag: Option<crate::Tag>) -> Result<()> {
             .push(file);
     }
     *done = true;
-    Ok(())
+    Ok(pass)
+}
+
+/// Returns whether this process took `tag`, as [`clean`] does.
+pub(crate) fn took(tag: crate::Tag) -> bool {
+    CLEANED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)[usize::from(tag.get())]
 }
 
 /// Fails with [`ErrorKind::Refused`] from a thread in another network
@@ -848,7 +916,7 @@ impl Interface {
 
     /// Makes an interface of `kind` as `config` describes, and returns it
     /// and its device. Where a step fails, what was made is removed again.
-    pub(crate) fn create(config: &Config, kind: Kind) -> Result<(Owned, Device)> {
+    pub(crate) fn create(config: &Config, kind: Kind) -> Result<Owned> {
         // The tunnel the system handed the app, where setup gave one, is
         // the interface; the program's description never names it.
         let system = crate::setup::tunnel();
@@ -890,7 +958,7 @@ impl Interface {
         if system.is_some() {
             preflight(config)?;
         }
-        clean(config.tag)?;
+        let _pass = clean(config.tag)?;
         let (made_kind, what) = match (kind, emulate) {
             (Kind::Tun, _) => (Kind::Tun, "TUN"),
             (Kind::Tap, false) => (Kind::Tap, "TAP"),
@@ -956,11 +1024,12 @@ impl Interface {
             retired: AtomicBool::new(false),
             left: Mutex::new(Left::default()),
             closed: AtomicBool::new(false),
+            undoing: AtomicBool::new(false),
         };
         // Dropping the device on failure takes the interface, and the
         // routes through it, with it.
         made.apply_whole(config)?;
-        Ok((Owned::new(made), device))
+        Ok(Owned::new(made, device))
     }
 
     /// Gives the interface its description again, and what the program gave
@@ -1043,9 +1112,11 @@ impl Interface {
         self.check_change(&current, config)?;
         // What an earlier run left under a tag this interface takes goes
         // first, as when an interface is made with it.
-        if config.tag != current.tag {
-            clean(config.tag)?;
-        }
+        let _pass = if config.tag == current.tag {
+            None
+        } else {
+            Some(clean(config.tag)?)
+        };
         // A route already removed or taken under another tag is no
         // longer the description's to remove or to put back on failure.
         // Leave unchanged routes in place for the check against the system.
@@ -1104,7 +1175,8 @@ impl Interface {
 
     /// Takes out of `old`, the description the interface held, each part
     /// that `new` keeps and the system holds no longer, so that the change
-    /// to `new` gives it again: its MTU, MAC, forwarding and addresses.
+    /// to `new` gives it again: its MTU, MAC, forwarding, addresses and
+    /// resolvers.
     /// Returns the routes gone in the same way, which the change finds
     /// itself once the addresses are there.
     ///
@@ -1142,6 +1214,18 @@ impl Interface {
                 .is_ok_and(|now| now != (f.ipv4, f.ipv6))
         {
             old.forwarding = None;
+        }
+        // Resolvers that wait behind another set of the program's are not the
+        // system's, and those the program set or removed apart are not the
+        // description's.
+        let tag = tag_of(old);
+        if let Some(r) = &old.resolvers
+            && new.resolvers.as_ref() == Some(r)
+            && old.tag == new.tag
+            && crate::order::is_given(self.index(), r, tag)
+            && self.sys.resolvers_gone(tag).is_ok_and(|gone| gone)
+        {
+            old.resolvers = None;
         }
         gone
     }
@@ -1518,6 +1602,23 @@ impl Interface {
                 e,
             )
         })
+    }
+
+    /// Returns whether a TAP interface has the system answer ARP for the
+    /// interface's own addresses alone, as [`crate::Tap`] says.
+    pub(crate) fn answers_only_for_itself(&self) -> Result<bool> {
+        self.open()?;
+        // The emulator knows no other address.
+        #[cfg(target_os = "linux")]
+        if !self.emulated() {
+            return self.sys.answers_only_for_itself().map_err(|e| {
+                Error::system(
+                    format!("{}: reading whom ARP is answered for", self.name()),
+                    e,
+                )
+            });
+        }
+        Ok(true)
     }
 
     /// Keeps a socket out of the interface: through the system, for a
@@ -2739,7 +2840,7 @@ mod tests {
         let a = "100.93.8.5/32".parse().unwrap();
         let r = Route::new("100.94.0.0/16".parse().unwrap());
         let config = bare.clone().with_address(a).with_route(r);
-        let (tun, _device) = Interface::create(&config, Kind::Tun).unwrap();
+        let tun = Interface::create(&config, Kind::Tun).unwrap();
         let i = tun.index();
         let sys = Arc::clone(&tun.sys);
         sys.remove_route(&r, UNTAGGED).unwrap();
@@ -3107,8 +3208,8 @@ mod tests {
             "{e}"
         );
         // The retry takes the lock the failed call let go of, and cleans.
-        clean(Some(tag)).unwrap();
-        clean(Some(tag)).unwrap();
+        drop(clean(Some(tag)).unwrap());
+        drop(clean(Some(tag)).unwrap());
     }
 
     #[test]
@@ -3165,6 +3266,7 @@ mod tests {
             retired: AtomicBool::new(false),
             left: Mutex::new(Left::default()),
             closed: AtomicBool::new(false),
+            undoing: AtomicBool::new(false),
         }
     }
 

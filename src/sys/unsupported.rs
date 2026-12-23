@@ -252,6 +252,10 @@ impl Interface {
         Err(unsupported("an interface"))
     }
 
+    pub(crate) fn resolvers_gone(&self, _: u8) -> io::Result<bool> {
+        Err(unsupported("an interface"))
+    }
+
     pub(crate) fn local_names_off(&self) -> io::Result<bool> {
         Err(unsupported("an interface"))
     }

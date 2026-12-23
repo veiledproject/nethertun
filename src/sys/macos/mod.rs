@@ -122,6 +122,7 @@ fn supported_in(capability: Capability, tunnel: bool) -> bool {
         | Capability::SetMac
         | Capability::HandOverDevice
         | Capability::CleanUpAfterCrash
+        | Capability::UndoRun
         | Capability::SetRoutes
         | Capability::RouteAllTraffic
         | Capability::UpdateWhileRunning
@@ -3593,6 +3594,19 @@ impl Interface {
     )]
     pub(crate) fn local_names_off(&self) -> io::Result<bool> {
         Ok(false)
+    }
+
+    /// Returns whether the resolvers the crate set for the interface are gone
+    /// from the system, with nothing of another program's in their place.
+    pub(crate) fn resolvers_gone(&self, tag: u8) -> io::Result<bool> {
+        match self {
+            // A provider's settings go to the system whole.
+            Interface::Tunnel(_) => Ok(false),
+            Interface::Kernel(k) => {
+                let key = resolver::key(tag, &k.name);
+                Ok(entries_of(k.index).contains(&key) && resolver::gone(&key)?)
+            }
+        }
     }
 
     #[expect(

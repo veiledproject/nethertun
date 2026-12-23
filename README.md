@@ -145,6 +145,7 @@ them. A number points to a note below the table. The flag is a variant of
 | Bind a socket to an interface | `BindSocket` | ✅⁶ | ✅ | ✅ | ✅⁷ | ✅⁸ |
 | Watch interfaces, addresses and routes for changes | `WatchChanges` | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Clean up after a crash | `CleanUpAfterCrash` | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Undo everything a program set up, in one call | `UndoRun` | ✅ | ✅ | ✅ | ✅ | ✅ |
 | **More, on every system** | | | | | | |
 | Put a route before the system's own | `PreferRoutes` | ✅ | ✅⁹ | ✅¹⁰ | ✅ | ✅ |
 | Keep a route in reserve, after the system's own | `ReserveRoutes` | ✅ | ✅¹¹ | ✅ | ✅¹² | ✅¹² |

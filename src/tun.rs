@@ -1,7 +1,7 @@
 //! TUN interfaces, which carry IP packets.
 
 use crate::config::Config;
-use crate::device::{Device, Kind};
+use crate::device::Kind;
 use crate::error::Result;
 use crate::iface::{Interface, Owned};
 
@@ -19,7 +19,6 @@ use crate::iface::{Interface, Owned};
 #[derive(Debug)]
 pub struct Tun {
     interface: Owned,
-    device: Device,
 }
 
 impl Tun {
@@ -39,8 +38,7 @@ impl Tun {
     /// - [`crate::ErrorKind::Unsupported`] where the description asks what
     ///   [`crate::supported`] says the system cannot do.
     pub fn create(config: &Config) -> Result<Tun> {
-        let (interface, device) = Interface::create(config, Kind::Tun)?;
-        Ok(Tun { interface, device })
+        Interface::create(config, Kind::Tun).map(|interface| Tun { interface })
     }
 }
 

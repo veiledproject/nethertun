@@ -534,6 +534,43 @@ fn resolvers_set_again_with_another_tag_leave_no_entry_behind() {
 
 #[test]
 #[ignore = "needs root: run it in a virtual machine kept for it"]
+fn resolvers_the_system_lost_come_back_with_the_description() {
+    if !as_root() {
+        return;
+    }
+    let config = Config::new("utun")
+        .with_address("10.86.9.5/24".parse().unwrap())
+        .with_tag(Tag::new(209).unwrap())
+        .with_resolvers(
+            Resolvers::new(["192.0.2.57".parse().unwrap()]).with_domain("lost.example"),
+        );
+    let tun = Tun::create(&config).unwrap();
+    let entry = format!("nethertun-209-{}/", tun.name());
+    let held = || listed("209-.*").contains(&entry);
+    assert!(held());
+    let key = format!("State:/Network/Service/{entry}DNS");
+    let mut scutil = Command::new("/usr/sbin/scutil")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    std::io::Write::write_all(
+        scutil.stdin.as_mut().unwrap(),
+        format!("remove {key}\nquit\n").as_bytes(),
+    )
+    .unwrap();
+    scutil.wait().unwrap();
+    assert!(!held());
+    tun.apply(&config).unwrap();
+    assert!(held());
+    // Those the program removed itself stay away.
+    resolver::remove(tun.index(), Some(Tag::new(209).unwrap())).unwrap();
+    tun.apply(&config).unwrap();
+    assert!(!held());
+}
+
+#[test]
+#[ignore = "needs root: run it in a virtual machine kept for it"]
 fn a_description_and_resolver_set_replace_each_others_entry() {
     if !as_root() {
         return;

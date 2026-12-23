@@ -276,6 +276,11 @@ const ROWS: &[(&str, &str, Option<[Cell; 5]>)] = &[
         "CleanUpAfterCrash",
         Some([Y, Y, Y, Y, Y]),
     ),
+    (
+        "Undo everything a program set up, in one call",
+        "UndoRun",
+        Some([Y, Y, Y, Y, Y]),
+    ),
     ("**More, on every system**", "", None),
     (
         "Put a route before the system's own",

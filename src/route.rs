@@ -394,7 +394,7 @@ fn add_route(interface: u32, route: &Route, tag: Option<Tag>, advertised: bool) 
     crate::iface::emulated_route(interface, route, &|| {
         format!("adding the route {route} through interface {interface}")
     })?;
-    crate::iface::clean(tag)?;
+    let _pass = crate::iface::clean(tag)?;
     present(interface)?;
     let tag = tag.map_or(UNTAGGED, Tag::get);
     let what = || format!("adding the route {route} through interface {interface}");
@@ -573,7 +573,7 @@ pub fn replace(interface: u32, route: &Route, tag: Option<Tag>) -> Result<()> {
     crate::iface::emulated_route(interface, route, &|| {
         format!("putting the route {route} through interface {interface} in place")
     })?;
-    crate::iface::clean(tag)?;
+    let _pass = crate::iface::clean(tag)?;
     present(interface)?;
     let tag = tag.map_or(UNTAGGED, Tag::get);
     let what = || format!("putting the route {route} through interface {interface} in place");
@@ -702,7 +702,7 @@ fn remove_if_held(interface: u32, route: &Route, tag: Option<Tag>, advertised: b
     })?;
     // A second process with the tag would remove the route of the one that
     // holds it.
-    crate::iface::clean(tag)?;
+    let _pass = crate::iface::clean(tag)?;
     let tag = tag.map_or(UNTAGGED, Tag::get);
     let _turn = turn();
     // A replacement may have taken the route while expiry waited its

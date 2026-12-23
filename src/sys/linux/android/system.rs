@@ -800,12 +800,14 @@ fn system_resolvers_in(
         if servers.is_empty() {
             continue;
         }
+        let index = indexes
+            .iter()
+            .find(|(name, _)| *name == n.name)
+            .map_or(0, |(_, i)| *i);
         out.push(crate::resolver::SystemResolvers {
-            index: indexes
-                .iter()
-                .find(|(name, _)| *name == n.name)
-                .map_or(0, |(_, i)| *i),
+            index,
             interface: n.name,
+            own: crate::order::gave(Some(index), &servers, &[]),
             servers,
             domains: Vec::new(),
         });

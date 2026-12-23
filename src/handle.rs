@@ -122,7 +122,7 @@ macro_rules! interface_handle {
             /// # }
             /// ```
             pub fn close(&self) -> crate::Result<()> {
-                self.interface.close(&self.device)
+                self.interface.close()
             }
 
             /// Returns whether the system forwards IPv4 and IPv6 packets between
@@ -218,7 +218,7 @@ macro_rules! interface_handle {
 
             #[doc = concat!("Returns the device that reads and writes the interface's ", $unit, "s.")]
             pub fn device(&self) -> &crate::Device {
-                &self.device
+                &self.interface.device
             }
 
             #[doc = concat!("Reads one ", $unit, ": see [`crate::Device::read`].")]
@@ -227,7 +227,7 @@ macro_rules! interface_handle {
             ///
             /// As [`crate::Device::read`].
             pub fn read(&self, buf: &mut [u8]) -> crate::Result<usize> {
-                self.device.read(buf)
+                self.interface.device.read(buf)
             }
 
             #[doc = concat!("Writes one ", $unit, ": see [`crate::Device::write`].")]
@@ -236,7 +236,7 @@ macro_rules! interface_handle {
             ///
             /// As [`crate::Device::write`].
             pub fn write(&self, packet: &[u8]) -> crate::Result<()> {
-                self.device.write(packet)
+                self.interface.device.write(packet)
             }
 
             #[doc = concat!("Waits at most `timeout` for a ", $unit, ": see [`crate::Device::readable`].")]
@@ -245,7 +245,7 @@ macro_rules! interface_handle {
             ///
             /// As [`crate::Device::readable`].
             pub fn readable(&self, timeout: std::time::Duration) -> crate::Result<bool> {
-                self.device.readable(timeout)
+                self.interface.device.readable(timeout)
             }
 
             #[doc = concat!("Has an async task wait for a ", $unit, ": see [`crate::Device::poll_readable`].")]
@@ -257,7 +257,7 @@ macro_rules! interface_handle {
                 &self,
                 cx: &mut std::task::Context<'_>,
             ) -> std::task::Poll<crate::Result<()>> {
-                self.device.poll_readable(cx)
+                self.interface.device.poll_readable(cx)
             }
         }
     };

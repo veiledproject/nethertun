@@ -115,6 +115,7 @@ pub mod system;
 mod tap;
 mod tun;
 mod tunnel;
+mod undo;
 
 /// A walk through the crate's uses, the most common first.
 ///
@@ -243,6 +244,10 @@ pub enum Capability {
     /// [`Config::with_tag`], or a command of its own, with
     /// [`Tag::clean_up`].
     CleanUpAfterCrash,
+    /// Undo everything the program set up with a tag, in one call, with
+    /// [`Tag::undo`]: such as before [`std::process::exit`], while other threads
+    /// still use the interfaces.
+    UndoRun,
     // More, on every system.
     /// Prefer a route to the system's own to the same destination, with
     /// [`Route::preferred`].
@@ -384,6 +389,7 @@ impl Capability {
         Capability::BindSocket,
         Capability::WatchChanges,
         Capability::CleanUpAfterCrash,
+        Capability::UndoRun,
         Capability::PreferRoutes,
         Capability::ReserveRoutes,
         Capability::PreferNetworks,
@@ -655,37 +661,38 @@ mod tests {
             Capability::BindSocket => 10,
             Capability::WatchChanges => 11,
             Capability::CleanUpAfterCrash => 12,
-            Capability::PreferRoutes => 13,
-            Capability::ReserveRoutes => 14,
-            Capability::PreferNetworks => 15,
-            Capability::ScopeRoutes => 16,
-            Capability::PreferResolvers => 17,
-            Capability::SetRouteMtus => 18,
-            Capability::SetMac => 19,
-            Capability::HandOverDevice => 20,
-            Capability::IgnoreAdvertisements => 21,
-            Capability::UseAdvertisedRoutes => 22,
-            Capability::ReadInterfaces => 23,
-            Capability::ReadAddresses => 24,
-            Capability::ReadRoutes => 25,
-            Capability::ReadResolvers => 26,
-            Capability::CreateNativeTap => 27,
-            Capability::ChooseName => 28,
-            Capability::SetDomainResolvers => 29,
-            Capability::SetInterfaceForwarding => 30,
-            Capability::DisableLocalNames => 31,
-            Capability::ReadForwarding => 32,
-            Capability::ReadDomainResolvers => 33,
-            Capability::ChangeRoutes => 34,
-            Capability::ChangeAddresses => 35,
-            Capability::ChangeResolvers => 36,
-            Capability::ChangeDomainResolvers => 37,
-            Capability::ChangeForwarding => 38,
-            Capability::ChangeRouteMtus => 39,
-            Capability::UseRoutingRules => 40,
+            Capability::UndoRun => 13,
+            Capability::PreferRoutes => 14,
+            Capability::ReserveRoutes => 15,
+            Capability::PreferNetworks => 16,
+            Capability::ScopeRoutes => 17,
+            Capability::PreferResolvers => 18,
+            Capability::SetRouteMtus => 19,
+            Capability::SetMac => 20,
+            Capability::HandOverDevice => 21,
+            Capability::IgnoreAdvertisements => 22,
+            Capability::UseAdvertisedRoutes => 23,
+            Capability::ReadInterfaces => 24,
+            Capability::ReadAddresses => 25,
+            Capability::ReadRoutes => 26,
+            Capability::ReadResolvers => 27,
+            Capability::CreateNativeTap => 28,
+            Capability::ChooseName => 29,
+            Capability::SetDomainResolvers => 30,
+            Capability::SetInterfaceForwarding => 31,
+            Capability::DisableLocalNames => 32,
+            Capability::ReadForwarding => 33,
+            Capability::ReadDomainResolvers => 34,
+            Capability::ChangeRoutes => 35,
+            Capability::ChangeAddresses => 36,
+            Capability::ChangeResolvers => 37,
+            Capability::ChangeDomainResolvers => 38,
+            Capability::ChangeForwarding => 39,
+            Capability::ChangeRouteMtus => 40,
+            Capability::UseRoutingRules => 41,
         };
         let seen: Vec<usize> = Capability::ALL.iter().map(|c| place(*c)).collect();
-        assert_eq!(seen, (0..41).collect::<Vec<_>>());
+        assert_eq!(seen, (0..42).collect::<Vec<_>>());
     }
 
     #[test]

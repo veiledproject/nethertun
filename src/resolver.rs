@@ -57,6 +57,11 @@ pub struct SystemResolvers {
     pub servers: Vec<IpAddr>,
     /// The domains they answer for; none means every name.
     pub domains: Vec<String>,
+    /// Whether this process set them, through [`set`] or the description of
+    /// an interface: a program that looks for the system's own servers passes
+    /// over its own. Another process's are the system's to this one, even with
+    /// the same tag.
+    pub own: bool,
 }
 
 /// A packet tunnel provider accepts a change only through its settings.
@@ -123,7 +128,7 @@ pub fn set(interface: u32, resolvers: &Resolvers, tag: Option<Tag>) -> Result<()
     crate::needs(capability, what)?;
     #[cfg(target_os = "macos")]
     desktop(interface)?;
-    crate::iface::clean(tag)?;
+    let _pass = crate::iface::clean(tag)?;
     crate::route::present(interface)?;
     let what = || format!("setting the resolvers of interface {interface}");
     rival(interface, resolvers, &what)?;
@@ -408,7 +413,7 @@ pub fn remove(interface: u32, tag: Option<Tag>) -> Result<()> {
     desktop(interface)?;
     // A second process with the tag would take back what the one that
     // holds it set.
-    crate::iface::clean(tag)?;
+    let _pass = crate::iface::clean(tag)?;
     let tag = tag.map_or(UNTAGGED, Tag::get);
     let what = || format!("removing the resolvers of interface {interface}");
     let _serial = serial();
@@ -444,7 +449,7 @@ pub fn remove(interface: u32, tag: Option<Tag>) -> Result<()> {
 ///
 /// # Examples
 ///
-/// The servers the system asks for every name:
+/// The servers the system asks for every name, without the program's own:
 ///
 /// ```no_run
 /// use nethertun::resolver;
@@ -452,7 +457,7 @@ pub fn remove(interface: u32, tag: Option<Tag>) -> Result<()> {
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// let every: Vec<_> = resolver::list()?
 ///     .into_iter()
-///     .filter(|s| s.domains.is_empty())
+///     .filter(|s| s.domains.is_empty() && !s.own)
 ///     .flat_map(|s| s.servers)
 ///     .collect();
 /// println!("{every:?}");

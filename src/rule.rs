@@ -241,7 +241,7 @@ pub fn add(rule: &Rule, tag: Option<crate::Tag>) -> Result<()> {
     // The arguments are checked first, the same on every system.
     rule.check()?;
     supported()?;
-    crate::iface::clean(tag)?;
+    let _pass = crate::iface::clean(tag)?;
     let tag = tag.map_or(crate::iface::UNTAGGED, crate::Tag::get);
     sys::rule(true, rule, tag).map_err(|e| Error::system("adding a routing rule", e))
 }
@@ -275,7 +275,7 @@ pub fn remove(rule: &Rule, tag: Option<crate::Tag>) -> Result<()> {
     supported()?;
     // A second process with the tag would remove the rule of the one that
     // holds it.
-    crate::iface::clean(tag)?;
+    let _pass = crate::iface::clean(tag)?;
     let tag = tag.map_or(crate::iface::UNTAGGED, crate::Tag::get);
     sys::rule(false, rule, tag).map_err(|e| Error::system("removing a routing rule", e))
 }

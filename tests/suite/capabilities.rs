@@ -53,32 +53,20 @@ const FAR_NET: &str = "198.51.100.0/24";
 const FAR6: &str = "2001:db8:80::7";
 const FAR6_NET: &str = "2001:db8:80::/48";
 
-/// Returns a socket of the version of `to`, whose datagrams no router
-/// passes on.
-fn socket_for(to: &str) -> UdpSocket {
-    if to.contains(':') {
-        UdpSocket::bind("[::]:0").unwrap()
-    } else {
-        let socket = UdpSocket::bind("0.0.0.0:0").unwrap();
-        socket.set_ttl(1).unwrap();
-        socket
-    }
-}
-
 /// Sends `payload` to `to` from a socket bound to no interface, another
 /// app's where this process's own stay out of its tunnel, and returns
 /// whether it comes out of `tun`.
 fn enters(tun: &Tun, to: &str, payload: &str) -> bool {
     if !another_app(&format!("SEND {to} 5000 {payload}")) {
         // Where no route leads there, the system says so.
-        let _ = socket_for(to).send_to(payload.as_bytes(), (to, 5000));
+        let _ = socket_like(to).send_to(payload.as_bytes(), (to, 5000));
     }
     ends_in(tun, payload)
 }
 
 /// Sends `payload` to `to` from a socket bound to interface `index`.
 fn send_bound(index: u32, to: &str, payload: &str) -> std::io::Result<usize> {
-    let socket = socket_for(to);
+    let socket = socket_like(to);
     system::bind(&socket, index).unwrap();
     socket.send_to(payload.as_bytes(), (to, 5000))
 }
@@ -411,6 +399,131 @@ pub(crate) fn clean_up_after_crash() {
         },
         || Tun::create(&left),
     );
+}
+
+pub(crate) fn undo_run() {
+    let tag = Tag::new(166).unwrap();
+    let mut described = own(166).with_tag(tag).with_route(route_to("10.166.0.0/16"));
+    if supported(Capability::SetDomainResolvers) {
+        described = described
+            .with_resolvers(Resolvers::new([ip(at(166, 53))]).with_domain("c166.nethertun.test"));
+    }
+    check(
+        Capability::UndoRun,
+        || {
+            let forwarded =
+                supported(Capability::ReadForwarding).then(|| system::forwarding().unwrap());
+            let tun = Tun::create(&described).unwrap();
+            let index = tun.index();
+            // An interface without the tag, which stays, and what the program
+            // adds to it with the tag. An app holds one tunnel.
+            let other = (!handed()).then(|| Tun::create(&own(167)).unwrap());
+            let beside = other.as_ref().map(|o| {
+                let at_it = o.index();
+                add_with_tag(at_it, tag);
+                at_it
+            });
+            std::thread::scope(|s| {
+                let read = s.spawn(|| {
+                    let mut buf = vec![0; 65_549];
+                    loop {
+                        if let Err(e) = tun.read(&mut buf) {
+                            return e.kind();
+                        }
+                    }
+                });
+                // One that goes on adding until it is told to stop.
+                let adds = beside.map(|at_it| {
+                    s.spawn(move || {
+                        let route = route_to("10.167.9.0/24");
+                        loop {
+                            let changed = route::add(at_it, &route, Some(tag))
+                                .and_then(|()| route::remove(at_it, &route, Some(tag)));
+                            if let Err(e) = changed {
+                                return e.kind();
+                            }
+                        }
+                    })
+                });
+                std::thread::sleep(Duration::from_millis(300));
+                tag.undo().unwrap();
+                assert_eq!(read.join().unwrap(), ErrorKind::Stopped);
+                if let Some(adds) = adds {
+                    assert_eq!(adds.join().unwrap(), ErrorKind::Stopped);
+                }
+            });
+            if !tunnel_stays() {
+                assert!(
+                    system::interfaces()
+                        .unwrap()
+                        .iter()
+                        .all(|i| i.index != index),
+                    "interface {index} is still there"
+                );
+            }
+            assert!(route::list().unwrap().iter().all(|r| {
+                let to = r.route.destination().to_string();
+                to != "10.166.0.0/16" && !(to.starts_with("10.167.") && to.ends_with("/24"))
+            }));
+            if let Some(forwarded) = forwarded {
+                assert_eq!(system::forwarding().unwrap(), forwarded);
+            }
+            if let Some(other) = &other {
+                nothing_with_tag(other.index());
+                assert!(has_address(other.index(), prefix(167, 5)));
+                assert!(holds(other.index(), "100.80.167.0/24"));
+            }
+            // The tag has ended, and there is nothing more to undo.
+            let ended = |r: nethertun::Result<()>| {
+                assert_eq!(r.map_err(|e| e.kind()), Err(ErrorKind::Stopped));
+            };
+            ended(Tun::create(&described).map(drop));
+            ended(tag.clean_up());
+            tag.undo().unwrap();
+            tun.close().unwrap();
+            drop(tun);
+            // Another tag has not, nor a program without one.
+            Tag::new(167).unwrap().undo().unwrap();
+            drop(other);
+            drop(Tun::create(&own(166)).unwrap());
+        },
+        || Tun::create(&described),
+    );
+}
+
+/// Adds to interface `index` with `tag` everything a program can add to one
+/// it did not describe, and has the system forward.
+fn add_with_tag(index: u32, tag: Tag) {
+    let tag = Some(tag);
+    if supported(Capability::ChangeRoutes) {
+        route::add(index, &route_to("10.167.7.0/24"), tag).unwrap();
+        route::add(index, &route_to("10.167.8.0/24").preferred(), tag).unwrap();
+    }
+    if supported(Capability::ChangeAddresses) {
+        system::add_address(index, "100.80.168.5/32".parse().unwrap(), tag).unwrap();
+        assert!(has_address(index, "100.80.168.5/32".parse().unwrap()));
+    }
+    if supported(Capability::ChangeDomainResolvers) {
+        let names = Resolvers::new([ip(at(167, 53))]).with_domain("c167.nethertun.test");
+        resolver::set(index, &names, tag).unwrap();
+        assert!(asks(at(167, 53)));
+    }
+    if supported(Capability::UseRoutingRules) {
+        rule::add(&rule::Rule::new(28_166, 166), tag).unwrap();
+    }
+    if supported(Capability::ChangeForwarding) {
+        system::set_forwarding(Forwarding::new(true, true), tag).unwrap();
+    }
+}
+
+/// Checks that nothing [`add_with_tag`] added is left.
+fn nothing_with_tag(index: u32) {
+    assert!(!has_address(index, "100.80.168.5/32".parse().unwrap()));
+    assert!(!asks(at(166, 53)) && !asks(at(167, 53)));
+    if supported(Capability::UseRoutingRules) {
+        let rules = rule::list().unwrap();
+        assert!(rules.iter().all(|r| r.priority() != 28_166), "{rules:?}");
+    }
 }
 
 pub(crate) fn set_interface_forwarding() {
@@ -883,7 +996,7 @@ pub(crate) fn bind_socket() {
                 assert_eq!(found, expected, "{to}: {sent:?}");
             }
         },
-        || system::bind(&socket_for(FAR), loopback()),
+        || system::bind(&socket_like(FAR), loopback()),
     );
 }
 
@@ -1048,7 +1161,7 @@ pub(crate) fn protect_socket() {
                 skip_part("a socket kept out: the device has no IPv4 network beside its tunnel");
                 return;
             }
-            let kept = socket_for(FAR);
+            let kept = socket_like(FAR);
             tun.protect(&kept).unwrap();
             kept.send_to(b"kept-out", (FAR, 5000)).unwrap();
             assert!(!ends_in(&tun, "kept-out"), "the socket used the interface");
@@ -1057,7 +1170,7 @@ pub(crate) fn protect_socket() {
                 assert!(ends_in(up, "kept-out"), "the socket did not leave");
             }
         },
-        || Tun::create(&described)?.protect(&socket_for(FAR)),
+        || Tun::create(&described)?.protect(&socket_like(FAR)),
     );
 }
 
@@ -1141,9 +1254,13 @@ pub(crate) fn read_resolvers() {
             assert!(
                 read.iter().any(|r| r.index == tun.index()
                     && r.servers == [ip(at(133, 53))]
-                    && r.domains.is_empty()),
+                    && r.domains.is_empty()
+                    && r.own),
                 "{read:?}"
             );
+            // The machine's own are not the program's.
+            let others = read.iter().filter(|r| r.servers != [ip(at(133, 53))]);
+            assert!(others.into_iter().all(|r| !r.own), "{read:?}");
         },
         resolver::list,
     );
@@ -1164,6 +1281,12 @@ pub(crate) fn read_domain_resolvers() {
     };
     if supported(Capability::ReadDomainResolvers) {
         assert!(asks_for(at(134, 53), "c134.nethertun.test"));
+        let read = resolver::list().unwrap();
+        assert!(
+            read.iter()
+                .all(|r| r.own == (r.servers == [ip(at(134, 53))])),
+            "{read:?}"
+        );
     } else {
         let read = resolver::list().unwrap();
         assert!(read.iter().all(|r| r.domains.is_empty()), "{read:?}");

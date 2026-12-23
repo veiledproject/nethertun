@@ -490,6 +490,12 @@ pub(crate) fn set(comment: &str, resolvers: Option<&Resolvers>) -> io::Result<()
     read_back(&held, resolvers)
 }
 
+/// Returns whether the table holds no rule with `comment`, and would take
+/// one.
+pub(crate) fn gone(comment: &str) -> io::Result<bool> {
+    Ok(own(comment)?.is_empty() && check_policy().is_ok())
+}
+
 /// Returns the rules with `comment`, each with the name of its key: those
 /// under the names [`Transaction::new_key`] gives them, whatever other
 /// programs do to the table. A key of such a name with another comment is
@@ -592,8 +598,10 @@ pub(crate) fn system() -> io::Result<Vec<SystemResolvers>> {
         for name in names(&table)? {
             // A rule that went meanwhile, or that names no server, is none.
             let rule = Key::open_or_none(table.0, &name).map_err(io::Error::from_raw_os_error)?;
-            if let Some(rule) = rule.map(|k| Rule::read(&k)).transpose()?.flatten() {
-                out.extend(listed(&rule)?);
+            let Some(key) = rule else { continue };
+            if let Some(rule) = Rule::read(&key)? {
+                let own = is_marked(&key, super::made_rule)?;
+                out.extend(listed(&rule)?.map(|r| SystemResolvers { own, ..r }));
             }
         }
     }
@@ -646,6 +654,7 @@ fn listed(rule: &Rule) -> io::Result<Option<SystemResolvers>> {
         index: 0,
         servers,
         domains,
+        own: false,
     }))
 }
 

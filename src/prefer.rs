@@ -159,6 +159,17 @@ pub(crate) fn of_interface(index: u32) -> Vec<(Route, u8)> {
         .collect()
 }
 
+/// Returns the routes the crate added with `tag`, each with its interface
+/// and its preference.
+pub(crate) fn with_tag(tag: u8) -> Vec<(u32, Route)> {
+    lock()
+        .routes
+        .iter()
+        .filter(|e| e.3 == tag)
+        .map(|(i, r, p, _)| (*i, r.held_preference(*p)))
+        .collect()
+}
+
 /// Forgets every route of the crate's to `route`'s destination of its
 /// scope and table, and for a scoped route of its interface, but `route`
 /// through interface `index`: what a replacing route takes the place of,

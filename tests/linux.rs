@@ -1284,6 +1284,49 @@ fn resolvers_taken_back_leave_a_links_other_settings() {
     assert!(llmnr.trim_end().ends_with("no"), "{llmnr}");
 }
 
+/// An interface whose resolvers the system lost gets them again with the same
+/// description, and one another program gave others since keeps those.
+#[test]
+#[ignore = "changes the machine: run by `cargo xtask linux`"]
+fn resolvers_the_system_lost_come_back_with_the_description() {
+    if !in_container() {
+        return;
+    }
+    if std::env::var_os("NETHERTUN_RESOLVED").is_none() {
+        eprintln!(
+            "skipped: needs systemd-resolved, in the second container of `cargo xtask linux`"
+        );
+        return;
+    }
+    let held = |server: &str| resolvectl(&["dns", "nt-lost0"]).contains(server);
+    let config = Config::new("nt-lost0")
+        .with_address("10.96.0.5/24".parse().unwrap())
+        .with_resolvers(
+            Resolvers::new(["10.96.0.53".parse().unwrap()]).with_domain("lost.example"),
+        );
+    let tun = Tun::create(&config).unwrap();
+    resolvectl(&["revert", "nt-lost0"]);
+    assert!(!held("10.96.0.53"));
+    tun.apply(&config).unwrap();
+    assert!(held("10.96.0.53"));
+    assert!(resolvectl(&["domain", "nt-lost0"]).contains("lost.example"));
+    // Beside a change of something else too.
+    resolvectl(&["revert", "nt-lost0"]);
+    let config = config.with_mtu(1300);
+    tun.apply(&config).unwrap();
+    assert!(held("10.96.0.53"));
+    // Another program's servers stay, and the call says nothing of them.
+    resolvectl(&["dns", "nt-lost0", "10.96.0.9"]);
+    tun.apply(&config).unwrap();
+    assert!(held("10.96.0.9") && !held("10.96.0.53"));
+    // Those the program removed itself stay away.
+    resolvectl(&["dns", "nt-lost0", "10.96.0.53"]);
+    nethertun::resolver::remove(tun.index(), None).unwrap();
+    assert!(!held("10.96.0.53"));
+    tun.apply(&config).unwrap();
+    assert!(!held("10.96.0.53"));
+}
+
 #[test]
 #[ignore = "changes the machine: run by `cargo xtask linux`"]
 fn resolvers_taken_back_leave_what_another_program_set_since() {
@@ -1417,6 +1460,7 @@ fn an_ordinary_container_makes_a_native_tap() {
     assert_eq!(tap.mode(), TapMode::Native);
     let ignore = std::fs::read_to_string("/proc/sys/net/ipv4/conf/nt-plain1/arp_ignore").unwrap();
     assert_eq!(ignore.trim(), "0");
+    assert!(!tap.answers_only_for_itself().unwrap());
 }
 
 #[test]

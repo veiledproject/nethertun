@@ -139,6 +139,18 @@ pub(crate) fn beside() -> Vec<(Arc<Mtus>, Vec<crate::Prefix>)> {
         .collect()
 }
 
+/// Returns the interfaces the program gave resolvers with `tag`, and the
+/// addresses it added with it, each with its interface.
+pub(crate) fn with_tag(tag: u8) -> (Vec<u32>, Vec<(u32, crate::Prefix)>) {
+    let state = lock();
+    let resolvers = state.resolvers.iter().filter(|s| s.tag == tag);
+    let addresses = state.addresses.iter().filter(|a| a.2 == tag);
+    (
+        resolvers.map(|s| s.index).collect(),
+        addresses.map(|a| (a.0, a.1)).collect(),
+    )
+}
+
 /// Returns the emulator of every emulated TAP interface, with its index.
 pub(crate) fn emulators() -> Vec<(u32, Arc<Mutex<Emulator>>)> {
     lock()

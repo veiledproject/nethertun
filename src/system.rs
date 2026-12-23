@@ -292,7 +292,7 @@ pub fn forwarding() -> Result<crate::Forwarding> {
 /// ```
 pub fn set_forwarding(forwarding: crate::Forwarding, tag: Option<Tag>) -> Result<()> {
     crate::needs(crate::Capability::ChangeForwarding, "setting forwarding")?;
-    crate::iface::clean(tag)?;
+    let _pass = crate::iface::clean(tag)?;
     let tag = tag.map_or(UNTAGGED, Tag::get);
     sys::set_system_forwarding(forwarding.ipv4, forwarding.ipv6, tag)
         .map_err(|e| Error::system("setting forwarding", e))?;
@@ -457,7 +457,7 @@ pub fn add_address(interface: u32, address: crate::Prefix, tag: Option<Tag>) -> 
         crate::Capability::ChangeAddresses,
         "changing the addresses of any interface",
     )?;
-    crate::iface::clean(tag)?;
+    let _pass = crate::iface::clean(tag)?;
     crate::route::present(interface)?;
     let tag = tag.map_or(UNTAGGED, Tag::get);
     #[cfg(any(windows, target_os = "macos"))]
@@ -597,7 +597,7 @@ pub fn remove_address(interface: u32, address: crate::Prefix, tag: Option<Tag>) 
     )?;
     // A second process with the tag would take back what the one that
     // holds it added.
-    crate::iface::clean(tag)?;
+    let _pass = crate::iface::clean(tag)?;
     match crate::route::present(interface) {
         // An interface that has gone took its addresses with it.
         Err(e) if e.kind() == ErrorKind::Gone => {

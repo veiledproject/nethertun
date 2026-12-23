@@ -123,6 +123,7 @@ pub(crate) fn supported(capability: Capability) -> bool {
         | Capability::SetMac
         | Capability::HandOverDevice
         | Capability::CleanUpAfterCrash
+        | Capability::UndoRun
         | Capability::SetInterfaceForwarding
         | Capability::SetRoutes
         | Capability::RouteAllTraffic
@@ -175,6 +176,7 @@ pub(crate) fn supported(capability: Capability) -> bool {
         | Capability::SetMac
         | Capability::HandOverDevice
         | Capability::CleanUpAfterCrash
+        | Capability::UndoRun
         | Capability::SetRoutes
         | Capability::RouteAllTraffic
         | Capability::UpdateWhileRunning
@@ -2738,6 +2740,25 @@ impl Interface {
         resolved::set_local_names(self.index, &held.0)
     }
 
+    /// Returns whether the resolvers the crate set for the interface are gone
+    /// from the system, with nothing of another program's in their place.
+    ///
+    /// `/etc/resolv.conf` with other servers is another program's.
+    #[cfg_attr(
+        target_os = "android",
+        expect(
+            clippy::unnecessary_wraps,
+            clippy::unused_self,
+            reason = "the same signature as Linux"
+        )
+    )]
+    pub(crate) fn resolvers_gone(&self, _tag: u8) -> io::Result<bool> {
+        #[cfg(target_os = "linux")]
+        return resolved::emptied(self.index);
+        #[cfg(not(target_os = "linux"))]
+        Ok(false)
+    }
+
     /// Returns whether systemd-resolved looks no local name up on the
     /// interface.
     #[cfg_attr(
@@ -2832,6 +2853,26 @@ impl Interface {
         } else {
             all || own
         })
+    }
+
+    /// Returns whether the kernel answers ARP on the interface for its own
+    /// addresses alone, and asks from them alone. The larger of the
+    /// interface's setting and the one for all interfaces holds: `arp_ignore`
+    /// of 1, 2 or 8 answers for no other interface's address, and
+    /// `arp_announce` of 2 asks from the interface's own.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn answers_only_for_itself(&self) -> io::Result<bool> {
+        let name = self.name_now()?;
+        let holds = |s: &str| -> io::Result<u32> {
+            let read = |of: &str| -> io::Result<u32> {
+                let said = read_small(&format!("/proc/sys/net/ipv4/conf/{of}/{s}"))?;
+                said.trim().parse().map_err(|_| {
+                    io::Error::new(io::ErrorKind::InvalidData, format!("{s} holds no number"))
+                })
+            };
+            Ok(read("all")?.max(read(&name)?))
+        };
+        Ok(matches!(holds("arp_ignore")?, 1 | 2 | 8) && holds("arp_announce")? == 2)
     }
 
     pub(crate) fn state(&self, tag: u8) -> io::Result<State> {

@@ -35,6 +35,7 @@ pub(crate) fn supported(capability: Capability) -> bool {
         | Capability::SetMac
         | Capability::HandOverDevice
         | Capability::CleanUpAfterCrash
+        | Capability::UndoRun
         | Capability::SetRoutes
         | Capability::RouteAllTraffic
         | Capability::UpdateWhileRunning
@@ -174,6 +175,7 @@ pub(crate) fn system_resolvers() -> io::Result<Vec<crate::resolver::SystemResolv
         vec![crate::resolver::SystemResolvers {
             interface: String::new(),
             index: 0,
+            own: crate::order::gave(None, &servers, &[]),
             servers,
             domains: Vec::new(),
         }]
@@ -426,6 +428,15 @@ impl Interface {
         reason = "the same signature as the systems that have the setting"
     )]
     pub(crate) fn local_names_off(&self) -> io::Result<bool> {
+        Ok(false)
+    }
+
+    #[expect(
+        clippy::unused_self,
+        clippy::unnecessary_wraps,
+        reason = "a tunnel's settings go to the system whole"
+    )]
+    pub(crate) fn resolvers_gone(&self, _: u8) -> io::Result<bool> {
         Ok(false)
     }
 

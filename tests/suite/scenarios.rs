@@ -295,7 +295,7 @@ fn until(
     readable: impl Fn(Duration) -> nethertun::Result<bool>,
     read: impl Fn(&mut [u8]) -> nethertun::Result<usize>,
     what: &str,
-    pick: impl Fn(&[u8]) -> bool,
+    pick: impl FnMut(&[u8]) -> bool,
 ) -> Vec<u8> {
     until_within(WAIT, readable, read, what, pick)
 }
@@ -307,7 +307,7 @@ fn until_within(
     readable: impl Fn(Duration) -> nethertun::Result<bool>,
     read: impl Fn(&mut [u8]) -> nethertun::Result<usize>,
     what: &str,
-    pick: impl Fn(&[u8]) -> bool,
+    mut pick: impl FnMut(&[u8]) -> bool,
 ) -> Vec<u8> {
     let mut buf = vec![0; 2000];
     let end = Instant::now() + limit;
@@ -410,6 +410,84 @@ pub(crate) fn a_default_route_takes_every_packet_until_it_goes() {
         "the default routes were {before:?} and are {:?}",
         default_interfaces()
     );
+}
+
+/// The routes beside the default routes take every packet, while the system's
+/// own default routes stay as they are and serve the sockets kept out.
+pub(crate) fn routes_beside_the_default_route_leave_it_in_place() {
+    if !may_change() {
+        return;
+    }
+    let up = uplink(74);
+    // A machine with no IPv6 network gets a default route of the test's.
+    let has6 = route::defaults().unwrap().iter().any(|d| d.ipv6);
+    let up6 = (!handed() && !has6).then(|| {
+        let up = Tun::create(&config("nt-up6").with_address(prefix6(76, 5))).unwrap();
+        route::add(up.index(), &Route::new("::/0".parse().unwrap()), None).unwrap();
+        up
+    });
+    let mut described = config("nt-s75")
+        .with_address(prefix(75, 5))
+        .with_address(prefix6(75, 5));
+    for all in ["0.0.0.0/0", "::/0"] {
+        for r in Route::new(all.parse().unwrap()).beside_default() {
+            described = described.with_route(r);
+        }
+    }
+    let defaults = |tun: Option<u32>| -> Vec<route::SystemRoute> {
+        let all = route::list().unwrap();
+        all.into_iter()
+            .filter(|r| r.route.destination().is_default() && Some(r.index) != tun)
+            .collect()
+    };
+    let before = defaults(None);
+    let tun = Tun::create(&described).unwrap();
+    let index = tun.index();
+    for r in described.routes() {
+        let to = r.destination().to_string();
+        assert!(holds(index, &to), "{to}: {:?}", route::list().unwrap());
+    }
+    assert_eq!(defaults(Some(index)), before);
+    // Addresses that lead nowhere (RFC 5737, RFC 6598 and RFC 3849).
+    for to in ["198.51.100.7", "100.80.77.7", "2001:db8:80::7"] {
+        if !another_app(&format!("SEND {to} 5000 beside")) {
+            socket_like(to).send_to(b"beside", (to, 5000)).unwrap();
+        }
+        assert!(ends_in(&tun, "beside"), "{to} stayed out");
+    }
+    if stand_in() {
+        skip_part("a socket kept out: the system keeps it out, not the stand-in");
+        return;
+    }
+    for (to, there, own) in [
+        ("198.51.100.7", up.index.is_some(), &up.own),
+        ("2001:db8:80::7", has6 || up6.is_some(), &up6),
+    ] {
+        if !there {
+            skip_part("a socket kept out: the device has no such network beside its tunnel");
+            continue;
+        }
+        let kept = socket_like(to);
+        tun.protect(&kept).unwrap();
+        kept.send_to(b"kept out", (to, 5000)).unwrap();
+        assert!(!ends_in(&tun, "kept out"), "a protected socket went in");
+        if let Some(own) = own {
+            kept.send_to(b"kept out", (to, 5000)).unwrap();
+            assert!(ends_in(own, "kept out"), "{to}: nothing left");
+        }
+    }
+}
+
+/// Returns a socket of the version of `to`, whose datagrams no router passes
+/// on.
+fn socket_like(to: &str) -> UdpSocket {
+    if to.contains(':') {
+        UdpSocket::bind("[::]:0").unwrap()
+    } else {
+        let socket = UdpSocket::bind("0.0.0.0:0").unwrap();
+        socket.set_ttl(1).unwrap();
+        socket
+    }
 }
 
 /// Returns whether the system holds `route` through the interface `index`.
@@ -897,6 +975,62 @@ pub(crate) fn a_tap_interface_carries_frames_in_every_mode() {
 /// reader's wait has begun when the restart does, so this checks delivery
 /// after the restart; the crate's own test of the Windows adapter makes
 /// sure of a read that waits through one.
+/// Asks behind a TAP interface of each kind for an address the machine has
+/// on another, and compares the system's silence with what the interface says.
+pub(crate) fn a_tap_says_whether_it_answers_only_for_itself() {
+    if !may_change() {
+        return;
+    }
+    // An app holds one tunnel, and asks for an address of the device's.
+    let other =
+        (!handed()).then(|| Tun::create(&config("nt-s72").with_address(prefix(72, 5))).unwrap());
+    let theirs = if other.is_some() {
+        Some(at(72, 5))
+    } else {
+        system::addresses()
+            .unwrap()
+            .iter()
+            .find_map(|a| match a.address.address() {
+                IpAddr::V4(a) if !a.is_loopback() => Some(a.octets()),
+                _ => None,
+            })
+    };
+    let Some(theirs) = theirs else {
+        skip("the device has no other IPv4 address");
+        return;
+    };
+    for mode in [TapMode::Emulated, TapMode::Native] {
+        if mode == TapMode::Native && !supported(Capability::CreateNativeTap) {
+            continue;
+        }
+        let described = config("nt-s73")
+            .with_tap_mode(mode)
+            .with_address(prefix(73, 5));
+        let tap = Tap::create(&described).unwrap();
+        let peer = [0x02, 0x56, 0x54, 0x00, 0x00, 0x09];
+        // The answer for its own address, asked for after, ends the wait.
+        for target in [theirs, at(73, 5)] {
+            tap.write(&arp([0xff; 6], 1, peer, at(73, 9), target))
+                .unwrap();
+        }
+        let mut told = false;
+        until(
+            |t| tap.readable(t),
+            |b| tap.read(b),
+            "ARP reply",
+            |f| {
+                let reply = f.len() >= 42 && f[12..14] == [0x08, 0x06] && f[20..22] == [0, 2];
+                told |= reply && f[28..32] == theirs;
+                reply && f[28..32] == at(73, 5)
+            },
+        );
+        assert_eq!(tap.answers_only_for_itself().unwrap(), !told, "{mode:?}");
+        tap.close().unwrap();
+        let closed = tap.answers_only_for_itself().unwrap_err();
+        assert_eq!(closed.kind(), ErrorKind::Stopped);
+    }
+}
+
 fn a_new_mac_reaches_a_waiting_read(tap: &Tap, changed: &Config, n: u8, peer: [u8; 6]) {
     let new_mac = changed.mac().unwrap();
     let mode = tap.mode();
@@ -3255,6 +3389,7 @@ const CAPABILITIES: &[(&str, Capability)] = &[
     ("BindSocket", Capability::BindSocket),
     ("WatchChanges", Capability::WatchChanges),
     ("CleanUpAfterCrash", Capability::CleanUpAfterCrash),
+    ("UndoRun", Capability::UndoRun),
     ("PreferRoutes", Capability::PreferRoutes),
     ("ReserveRoutes", Capability::ReserveRoutes),
     ("PreferNetworks", Capability::PreferNetworks),
@@ -3824,7 +3959,7 @@ fn awaited(
     woken: &Woken,
     cx: &mut std::task::Context<'_>,
     what: &str,
-    pick: impl Fn(&[u8]) -> bool,
+    mut pick: impl FnMut(&[u8]) -> bool,
 ) {
     let mut buf = vec![0; 2000];
     let end = Instant::now() + WAIT;
@@ -3952,6 +4087,7 @@ pub(crate) const ALL: &[(&str, fn())] = &[
         "capability_clean_up_after_crash",
         capabilities::clean_up_after_crash,
     ),
+    ("capability_undo_run", capabilities::undo_run),
     ("capability_prefer_routes", capabilities::prefer_routes),
     ("capability_reserve_routes", capabilities::reserve_routes),
     ("capability_prefer_networks", capabilities::prefer_networks),
@@ -4024,6 +4160,14 @@ pub(crate) const ALL: &[(&str, fn())] = &[
     (
         "capability_use_routing_rules",
         capabilities::use_routing_rules,
+    ),
+    (
+        "routes_beside_the_default_route_leave_it_in_place",
+        routes_beside_the_default_route_leave_it_in_place,
+    ),
+    (
+        "a_tap_says_whether_it_answers_only_for_itself",
+        a_tap_says_whether_it_answers_only_for_itself,
     ),
     (
         "a_tunnel_carries_a_load_both_ways",

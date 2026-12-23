@@ -293,6 +293,13 @@ pub(crate) fn set(key: &str, resolvers: Option<&Resolvers>) -> io::Result<()> {
     remove(key, parts.len())
 }
 
+/// Returns whether the configuration store holds no part of the entry `key`.
+pub(crate) fn gone(key: &str) -> io::Result<bool> {
+    let base = key.strip_suffix("/DNS").unwrap_or(key);
+    let held = list(&format!("{base}.*"))?;
+    Ok(!(0..MAX_PARTS).any(|n| held.contains(&part(key, n))))
+}
+
 /// Removes the parts of the entry `key` from part `from` on, and checks
 /// that they are gone: `scutil` tells of a removal that failed in what it
 /// writes, not by how it ends, so the check is a listing of its own.
@@ -399,7 +406,8 @@ fn listed(said: &str) -> io::Result<Vec<crate::resolver::SystemResolvers>> {
     let mut out = Vec::new();
     let mut at: Option<SystemResolvers> = None;
     let done = |r: Option<SystemResolvers>, out: &mut Vec<SystemResolvers>| {
-        if let Some(r) = r.filter(|r| !r.servers.is_empty()) {
+        if let Some(mut r) = r.filter(|r| !r.servers.is_empty()) {
+            r.own = crate::order::gave(None, &r.servers, &r.domains);
             out.push(r);
         }
     };
@@ -420,6 +428,7 @@ fn listed(said: &str) -> io::Result<Vec<crate::resolver::SystemResolvers>> {
                 index: 0,
                 servers: Vec::new(),
                 domains: Vec::new(),
+                own: false,
             });
             continue;
         }

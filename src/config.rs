@@ -479,6 +479,66 @@ impl Route {
         }
     }
 
+    /// Returns the routes that take a default route's packets while the system
+    /// keeps its own default route as it is: several, each more specific than
+    /// a default route, and otherwise as this one.
+    ///
+    /// Use it where the system's default route must not move. A
+    /// [`Route::preferred`] default route comes before the system's in another
+    /// way on each system, and on macOS takes its place while it lives.
+    ///
+    /// | Version | The routes together take | Not taken |
+    /// |---------|--------------------------|-----------|
+    /// | IPv4 | `1.0.0.0` to `255.255.255.255`, in 8 routes | `0.0.0.0/8`, "this network" |
+    /// | IPv6 | `40::` to the last address, in 10 routes | `::/10`, reserved, with the loopback `::1` |
+    ///
+    /// - **What is not taken** follows the system's default route still. No host
+    ///   of the internet is there, but a system may send a packet to it: where
+    ///   that matters, block it. A route to it would keep every socket bound to
+    ///   the uplink from sending on macOS, which finds the uplink's default
+    ///   route by the address `0.0.0.0` or `::`.
+    /// - **Another program's default route**, preferred or not, comes after these.
+    /// - **[`crate::route::defaults`]** does not list these.
+    /// - **A route to anywhere else** is more specific already, and comes back
+    ///   alone.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use nethertun::{Config, Route};
+    ///
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// let mut config = Config::new("nt0").with_address("10.7.0.1/24".parse()?);
+    /// for route in Route::new("0.0.0.0/0".parse()?).beside_default() {
+    ///     config = config.with_route(route);
+    /// }
+    /// assert_eq!(config.routes()[0].destination(), "128.0.0.0/1".parse()?);
+    /// assert_eq!(config.routes()[7].destination(), "1.0.0.0/8".parse()?);
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn beside_default(self) -> Vec<Route> {
+        if !self.destination.is_default() {
+            return vec![self];
+        }
+        // The half of each step that does not hold the address zero.
+        let parts = if self.destination.is_ipv4() { 8 } else { 10 };
+        (1..=parts)
+            .map(|len: u8| {
+                let address = if self.destination.is_ipv4() {
+                    IpAddr::from((1_u32 << (32 - u32::from(len))).to_be_bytes())
+                } else {
+                    IpAddr::from((1_u128 << (128 - u32::from(len))).to_be_bytes())
+                };
+                Route {
+                    destination: Prefix { address, len },
+                    ..self
+                }
+            })
+            .collect()
+    }
+
     /// Sends the route's traffic to `gateway`, a neighbour on the link.
     #[must_use]
     pub fn with_gateway(mut self, gateway: IpAddr) -> Route {
@@ -1119,7 +1179,82 @@ impl Tag {
     /// # }
     /// ```
     pub fn clean_up(self) -> Result<()> {
-        crate::iface::clean(Some(self))
+        crate::iface::clean(Some(self)).map(drop)
+    }
+
+    /// Undoes everything this process set up with the tag, while its other
+    /// threads still work: for a program about to end without running its
+    /// destructors, as [`std::process::exit`] does.
+    ///
+    /// It returns once the system has none of these any longer, or says what it
+    /// refused:
+    ///
+    /// - **Interfaces** made with [`crate::Config::with_tag`] close, as
+    ///   [`crate::Tun::close`] closes one. Their readers fail with
+    ///   [`ErrorKind::Stopped`].
+    /// - **Routes, addresses and DNS servers** the program added with the tag go,
+    ///   through any interface, and what they took the place of comes back.
+    /// - **Routing rules** added with the tag go, and **forwarding** set with it
+    ///   is as it was before.
+    ///
+    /// What the program set up without a tag, or with another, stays: call this
+    /// for each tag it uses.
+    ///
+    /// # Afterwards
+    ///
+    /// The tag has ended for this process: every later call with it fails with
+    /// [`ErrorKind::Stopped`], so that no other thread adds something behind the
+    /// undoing. A call in progress ends first. To take one interface away and
+    /// make another, use [`crate::Tun::close`]. Another process can take the tag
+    /// once this one ends.
+    ///
+    /// # In a signal handler
+    ///
+    /// Don't call it there: it takes locks and allocates. Have the handler wake a
+    /// thread, and call it from that thread.
+    ///
+    /// # Errors
+    ///
+    /// Every step is taken whichever fails, and the first failure is returned.
+    /// Another call tries again what is left, and so does the next run with the
+    /// tag. Fails:
+    ///
+    /// - where the system refuses to take something back;
+    /// - with [`ErrorKind::TimedOut`] where the system still has an interface 3 s
+    ///   after it closed, or a call with the tag is still in progress on another
+    ///   thread after 30 s;
+    /// - with [`ErrorKind::Refused`] on Linux from a thread in another network
+    ///   namespace than the one the process changes.
+    ///
+    /// A tag the process never used has nothing to undo, which is no failure:
+    /// what an earlier run left is for [`Tag::clean_up`].
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use nethertun::{Config, Tag, Tun};
+    ///
+    /// # fn wait_until_told_to_stop() {}
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// let tag = Tag::new(201)?;
+    /// let config = Config::new("nt0").with_tag(tag).with_address("10.7.0.1/24".parse()?);
+    /// let tun = Tun::create(&config)?;
+    /// std::thread::spawn(move || {
+    ///     let mut buf = [0; 65_535];
+    ///     while let Ok(n) = tun.read(&mut buf) {
+    ///         println!("{n} bytes");
+    ///     }
+    /// });
+    /// // Such as for Ctrl-C.
+    /// wait_until_told_to_stop();
+    /// if let Err(e) = tag.undo() {
+    ///     eprintln!("{e}");
+    /// }
+    /// std::process::exit(0);
+    /// # }
+    /// ```
+    pub fn undo(self) -> Result<()> {
+        crate::undo::undo(self)
     }
 }
 
@@ -1917,6 +2052,66 @@ pub const MAX_MTU: u32 = 65_535;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn routes_beside_a_default_route_take_all_but_its_own_address() {
+        let split = |r: Route| -> Vec<String> {
+            r.beside_default()
+                .iter()
+                .map(|r| r.destination().to_string())
+                .collect()
+        };
+        let route = |p: &str| Route::new(p.parse().unwrap());
+        assert_eq!(
+            split(route("0.0.0.0/0")),
+            [
+                "128.0.0.0/1",
+                "64.0.0.0/2",
+                "32.0.0.0/3",
+                "16.0.0.0/4",
+                "8.0.0.0/5",
+                "4.0.0.0/6",
+                "2.0.0.0/7",
+                "1.0.0.0/8"
+            ]
+        );
+        assert_eq!(
+            split(route("::/0")),
+            [
+                "8000::/1", "4000::/2", "2000::/3", "1000::/4", "800::/5", "400::/6", "200::/7",
+                "100::/8", "80::/9", "40::/10"
+            ]
+        );
+        assert_eq!(split(route("10.7.0.0/16")), ["10.7.0.0/16"]);
+        // Each address is taken once, but those left out: the translation
+        // prefix of RFC 6052 is not among them.
+        for (all, address, taken) in [
+            ("0.0.0.0/0", "1.0.0.0", 1),
+            ("0.0.0.0/0", "255.255.255.255", 1),
+            ("0.0.0.0/0", "0.255.255.255", 0),
+            ("::/0", "64:ff9b::1", 1),
+            ("::/0", "2001:db8::1", 1),
+            ("::/0", "fe80::1", 1),
+            ("::/0", "::1", 0),
+        ] {
+            let address = address.parse().unwrap();
+            let routes = route(all).beside_default();
+            let by = routes.iter().filter(|r| r.destination().contains(address));
+            assert_eq!(by.count(), taken, "{address}");
+        }
+        // Everything else of the route stays.
+        let through = route("0.0.0.0/0")
+            .with_gateway("10.7.0.1".parse().unwrap())
+            .with_mtu(1280)
+            .preferred();
+        for r in through.beside_default() {
+            assert_eq!(r.gateway(), through.gateway());
+            assert_eq!(
+                (r.mtu(), r.preference()),
+                (Some(1280), through.preference())
+            );
+        }
+    }
 
     #[test]
     fn a_gateway_and_an_address_are_unicast_of_their_version() {

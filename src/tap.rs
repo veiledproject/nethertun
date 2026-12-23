@@ -1,7 +1,7 @@
 //! TAP interfaces, which carry Ethernet frames.
 
 use crate::config::{Config, TapMode};
-use crate::device::{Device, Kind};
+use crate::device::Kind;
 use crate::error::Result;
 use crate::iface::{Interface, Owned};
 
@@ -22,7 +22,6 @@ use crate::iface::{Interface, Owned};
 #[derive(Debug)]
 pub struct Tap {
     interface: Owned,
-    device: Device,
 }
 
 impl Tap {
@@ -42,8 +41,7 @@ impl Tap {
     /// - [`crate::ErrorKind::Unsupported`] where the description asks what
     ///   [`crate::supported`] says the system cannot do.
     pub fn create(config: &Config) -> Result<Tap> {
-        let (interface, device) = Interface::create(config, Kind::Tap)?;
-        Ok(Tap { interface, device })
+        Interface::create(config, Kind::Tap).map(|interface| Tap { interface })
     }
 
     /// Returns the interface's MAC, the source of the system's frames and
@@ -78,6 +76,39 @@ impl Tap {
         } else {
             TapMode::Native
         }
+    }
+
+    /// Returns whether the system answers ARP on the interface for the
+    /// interface's own IPv4 addresses alone, and asks from them alone, so that
+    /// the TAP interface's network learns no other address of the machine.
+    ///
+    /// - **On Linux**, a native one: `true` where the kernel's `arp_ignore` and
+    ///   `arp_announce` say so. The crate sets both for the interface. It is
+    ///   `false` where the system refused that, as with the read-only
+    ///   `/proc/sys` of an ordinary container.
+    /// - **Elsewhere, and for an emulated one**, always `true`.
+    ///
+    /// # Errors
+    ///
+    /// Fails where the system does not say, with [`crate::ErrorKind::Gone`]
+    /// where the interface is gone, and with [`crate::ErrorKind::Stopped`] once
+    /// it is closed.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use nethertun::{Config, Tap};
+    ///
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// let tap = Tap::create(&Config::new("tap0").with_address("10.8.0.1/24".parse()?))?;
+    /// if !tap.answers_only_for_itself()? {
+    ///     eprintln!("the network behind {} can learn the machine's other addresses", tap.name());
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn answers_only_for_itself(&self) -> Result<bool> {
+        self.interface.answers_only_for_itself()
     }
 }
 

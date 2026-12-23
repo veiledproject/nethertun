@@ -16,7 +16,7 @@ const MAX: usize = crate::MAX_ENTRIES;
 #[derive(Clone, Debug)]
 pub(crate) struct Set {
     pub(crate) index: u32,
-    tag: u8,
+    pub(crate) tag: u8,
     resolvers: Resolvers,
 }
 
@@ -39,6 +39,42 @@ pub(crate) fn of(index: u32) -> Option<(Resolvers, u8)> {
         .iter()
         .find(|s| s.index == index)
         .map(|s| (s.resolvers.clone(), s.tag))
+}
+
+/// Returns whether the set of interface `index` is `resolvers`, tagged
+/// `tag`, and the one the system was given for its names.
+pub(crate) fn is_given(index: u32, resolvers: &Resolvers, tag: u8) -> bool {
+    let state = lock();
+    first(&state.resolvers, &resolvers.names())
+        .is_some_and(|s| s.index == index && s.tag == tag && s.resolvers == *resolvers)
+}
+
+/// Returns whether the program gave the system `servers` for `domains`, as
+/// the system lists them, through interface `index` where it says which: a
+/// system may list the domains of one set apart.
+#[cfg_attr(
+    not(any(
+        test,
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios"
+    )),
+    expect(
+        dead_code,
+        reason = "each rule of Windows names what set it, and other systems list none"
+    )
+)]
+pub(crate) fn gave(index: Option<u32>, servers: &[std::net::IpAddr], domains: &[String]) -> bool {
+    let state = lock();
+    state.resolvers.iter().any(|s| {
+        let names = s.resolvers.names();
+        index.is_none_or(|i| i == s.index)
+            && s.resolvers.servers() == servers
+            && names.is_empty() == domains.is_empty()
+            && domains.iter().all(|d| names.contains(d))
+            && first(&state.resolvers, &names).is_some_and(|f| f.index == s.index)
+    })
 }
 
 /// Returns why `resolvers` could not be the set of interface `index`
@@ -201,6 +237,35 @@ mod tests {
         let g = set(1, None, 5);
         assert_eq!(g.others.len(), 0);
         assert!(lock().resolvers.is_empty());
+    }
+
+    #[test]
+    fn the_programs_own_sets_are_told_from_the_systems() {
+        let _serial = crate::state::serial();
+        let ip = |n: u8| std::net::IpAddr::from([10, 0, 0, n]);
+        let named = Resolvers::new([ip(1), ip(2)])
+            .with_domain("corp.example")
+            .with_domain("lab.example");
+        set(1, Some(&named), 5);
+        set(2, Some(&Resolvers::new([ip(3)])), 5);
+        set(3, Some(&Resolvers::new([ip(4)]).preferred()), 5);
+        let corp = ["corp.example".to_string()];
+        let both = [corp[0].clone(), "lab.example".to_string()];
+        // Whole, or a domain at a time, with or without the interface.
+        assert!(gave(Some(1), &[ip(1), ip(2)], &both));
+        assert!(gave(None, &[ip(1), ip(2)], &corp));
+        // Of another interface, other servers, other names or every name.
+        assert!(!gave(Some(2), &[ip(1), ip(2)], &both));
+        assert!(!gave(None, &[ip(1)], &both));
+        assert!(!gave(None, &[ip(1), ip(2)], &["other.example".to_string()]));
+        assert!(!gave(None, &[ip(1), ip(2)], &[]));
+        // The set that waits behind the preferred one is not the system's.
+        assert!(gave(None, &[ip(4)], &[]) && !gave(None, &[ip(3)], &[]));
+        assert!(is_given(1, &named, 5) && !is_given(1, &named, 6));
+        assert!(!is_given(2, &Resolvers::new([ip(3)]), 5));
+        for i in 1..=3 {
+            set(i, None, 0);
+        }
     }
 
     #[test]

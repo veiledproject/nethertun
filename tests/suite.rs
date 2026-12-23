@@ -233,6 +233,18 @@ fn a_default_route_takes_every_packet_until_it_goes() {
 
 #[test]
 #[ignore = "changes the machine"]
+fn a_tap_says_whether_it_answers_only_for_itself() {
+    scenarios::a_tap_says_whether_it_answers_only_for_itself();
+}
+
+#[test]
+#[ignore = "changes the machine"]
+fn routes_beside_the_default_route_leave_it_in_place() {
+    scenarios::routes_beside_the_default_route_leave_it_in_place();
+}
+
+#[test]
+#[ignore = "changes the machine"]
 fn a_tunnel_carries_a_load_both_ways() {
     scenarios::a_tunnel_carries_a_load_both_ways();
 }
@@ -274,6 +286,7 @@ capability_tests! {
     capability_bind_socket
     capability_watch_changes
     capability_clean_up_after_crash
+    capability_undo_run
     capability_prefer_routes
     capability_reserve_routes
     capability_prefer_networks

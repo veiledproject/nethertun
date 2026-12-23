@@ -341,6 +341,7 @@ pub(crate) fn supported(capability: Capability) -> bool {
         | Capability::SetMac
         | Capability::HandOverDevice
         | Capability::CleanUpAfterCrash
+        | Capability::UndoRun
         | Capability::SetInterfaceForwarding
         | Capability::SetRoutes
         | Capability::RouteAllTraffic
@@ -2651,6 +2652,11 @@ pub(crate) fn check_resolver_policy() -> io::Result<()> {
     nrpt::check_policy()
 }
 
+/// Returns whether this process made the resolver rule with `comment`.
+fn made_rule(comment: &str) -> bool {
+    resolver_rules().iter().any(|(_, _, c, _)| c == comment)
+}
+
 /// Returns the resolver rules this process made.
 fn resolver_rules() -> std::sync::MutexGuard<'static, Vec<ResolverRule>> {
     RESOLVER_RULES
@@ -3872,6 +3878,13 @@ impl Interface {
     )]
     pub(crate) fn local_names_off(&self) -> io::Result<bool> {
         Ok(false)
+    }
+
+    /// Returns whether the resolvers the crate set for the interface are gone
+    /// from the system, with nothing of another program's in their place.
+    pub(crate) fn resolvers_gone(&self, tag: u8) -> io::Result<bool> {
+        let comment = nrpt::comment(tag, self.luid);
+        Ok(made_rule(&comment) && nrpt::gone(&comment)?)
     }
 
     pub(crate) fn set_forwarding(&self, ipv4: bool, ipv6: bool) -> io::Result<()> {
