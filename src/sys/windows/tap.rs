@@ -255,10 +255,6 @@ enum Subkey {
 pub(crate) struct Key(pub(crate) Handle);
 
 impl Key {
-    pub(crate) fn open(parent: Handle, path: &str) -> Option<Key> {
-        Key::open_or_none(parent, path).ok().flatten()
-    }
-
     /// Opens the key at `path`, or `None` where the system says there is
     /// none.
     ///
@@ -422,8 +418,10 @@ impl Key {
         };
         match r {
             ERROR_SUCCESS => {
-                let len = usize::try_from(len).unwrap_or(0).min(name.len());
-                Subkey::Named(String::from_utf16_lossy(&name[..len]))
+                let read = usize::try_from(len).ok().and_then(|len| name.get(..len));
+                read.map_or(Subkey::Unreadable, |n| {
+                    Subkey::Named(String::from_utf16_lossy(n))
+                })
             }
             ERROR_NO_MORE_ITEMS => Subkey::End,
             _ => Subkey::Unreadable,
@@ -483,7 +481,11 @@ impl Key {
             ERROR_FILE_NOT_FOUND => return Ok(None),
             code => return Err(code),
         }
-        data.truncate(usize::try_from(len).unwrap_or(0));
+        let len = usize::try_from(len).map_err(|_| ERROR_INVALID_DATA)?;
+        if len > data.len() {
+            return Err(ERROR_INVALID_DATA);
+        }
+        data.truncate(len);
         Ok(Some((kind, data)))
     }
 }
@@ -891,6 +893,18 @@ impl Tap {
                 io.readable(end.saturating_duration_since(Instant::now()))
             })?
             .unwrap_or(false))
+    }
+
+    /// Ends the wait of an async task on the device, and wakes it.
+    pub(crate) fn forget_waits(&self) {
+        crate::notify::forget(self.waits);
+        let io = match &self.state().slot {
+            Slot::Open(io) => Some(Arc::clone(io)),
+            _ => None,
+        };
+        if let Some(io) = io {
+            io.forget_waits();
+        }
     }
 
     /// Has `waker` woken once a read will not wait. While a restart holds

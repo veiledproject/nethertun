@@ -1830,13 +1830,24 @@ impl Config {
             && address.prefix_len() < Prefix::host(address.address()).prefix_len()
     }
 
+    /// Returns the addresses that bring the route to their network with
+    /// them, which the description leaves to the system.
+    pub(crate) fn bringing(&self) -> Vec<Prefix> {
+        self.addresses
+            .iter()
+            .filter(|a| !self.routes_network_of(**a))
+            .copied()
+            .collect()
+    }
+
     /// Returns the description with the routes to its addresses' networks
     /// among its routes, where it gives them a preference: what the crate
     /// holds the interface to.
     ///
     /// # Errors
     ///
-    /// Fails where they are more routes than a description holds.
+    /// Fails where they are more routes than a description holds, or where
+    /// one is a second route of its preference to its destination.
     pub(crate) fn with_networks(&self) -> Result<Config> {
         let mut whole = self.clone();
         for a in self
@@ -1865,6 +1876,7 @@ impl Config {
                 ),
             ));
         }
+        whole.check()?;
         Ok(whole)
     }
 
@@ -2223,6 +2235,24 @@ mod tests {
             ]
         );
         assert_eq!(whole.given(), own);
+    }
+
+    #[test]
+    fn a_networks_route_beside_one_of_its_preference_is_refused() {
+        let config = Config::new("nt0")
+            .with_address("10.7.0.5/24".parse().unwrap())
+            .with_route(
+                Route::new("10.7.0.0/24".parse().unwrap())
+                    .with_gateway("10.7.0.1".parse().unwrap())
+                    .preferred(),
+            );
+        config.check().unwrap();
+        config.with_networks().unwrap();
+        let e = config
+            .with_network_preference(Preference::Preferred)
+            .with_networks()
+            .unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::InvalidInput);
     }
 
     #[test]

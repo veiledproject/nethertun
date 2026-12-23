@@ -295,7 +295,7 @@ impl Listener {
                 drop(theirs);
                 wire::relay(device, &ours, stop)
             }
-            None => wait_for_close(&stream, stop),
+            None => wait_for_close(device, &stream, stop),
         }
     }
 
@@ -358,10 +358,17 @@ fn stopped() -> Error {
 
 /// Waits until the engine closes the device it was handed, which holds its
 /// end of `stream`, or until `stop` is set.
-fn wait_for_close(stream: &UnixStream, stop: &std::sync::atomic::AtomicBool) -> Result<()> {
+fn wait_for_close(
+    device: &Device,
+    stream: &UnixStream,
+    stop: &std::sync::atomic::AtomicBool,
+) -> Result<()> {
     use std::io::Read;
     let mut byte = [0u8; 1];
     while !stop.load(std::sync::atomic::Ordering::Acquire) {
+        if device.is_closed() {
+            return Err(crate::device::stopped());
+        }
         let ready = crate::sys::wait::readable(stream.as_raw_fd(), wire::RELAY_POLL)
             .map_err(|e| Error::system("waiting for the engine", e))?;
         if ready {
@@ -1583,6 +1590,34 @@ mod tests {
         });
         ended.unwrap();
         assert!(took < Duration::from_secs(2), "{took:?}");
+    }
+
+    #[test]
+    fn a_relay_ends_when_the_interface_closes() {
+        use crate::device::tests::{over_pair, v4};
+        let packet = v4([10, 0, 0, 9], 60_000, false);
+        // Behind an engine that reads nothing, and before one that sends
+        // without a pause.
+        for sends in [false, true] {
+            let (inner, system) = over_pair(crate::device::Kind::Tun);
+            let device = Device::new(inner, crate::device::Kind::Tun);
+            system.set_nonblocking(true).unwrap();
+            let (ended, took) = relaying(&device, |engine, _| {
+                let end = Instant::now() + Duration::from_secs(1);
+                while !sends && Instant::now() < end {
+                    if system.send(&packet).is_err() {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                }
+                if sends {
+                    let _ = engine.set_write_timeout(Some(Duration::from_secs(1)));
+                    std::thread::spawn(move || while engine.send(&[0x45; 40]).is_ok() {});
+                }
+                device.closing();
+            });
+            assert_eq!(ended.unwrap_err().kind(), ErrorKind::Stopped);
+            assert!(took < Duration::from_secs(2), "{took:?}");
+        }
     }
 
     #[test]

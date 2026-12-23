@@ -519,7 +519,11 @@ pub(crate) mod wire {
     ) -> Result<()> {
         use std::sync::atomic::{AtomicBool, Ordering};
         let done = AtomicBool::new(false);
-        let over = || done.load(Ordering::Acquire) || stop.load(Ordering::Acquire);
+        // The interface may close while the engine reads or sends nothing, or
+        // sends without a pause: neither direction waits for the other to
+        // see it.
+        let over =
+            || done.load(Ordering::Acquire) || stop.load(Ordering::Acquire) || device.is_closed();
         std::thread::scope(|scope| {
             let up = spawn_relay(scope, || -> Result<()> {
                 let mut buf = vec![0u8; MAX_FRAME];
@@ -543,15 +547,11 @@ pub(crate) mod wire {
             // was longer than any frame, and was cut.
             let mut buf = vec![0u8; MAX_FRAME + 1];
             let down = loop {
-                if stop.load(Ordering::Acquire) {
+                if stop.load(Ordering::Acquire) || device.is_closed() || up.is_finished() {
                     break Ok(());
                 }
                 match pipe.readable(RELAY_POLL) {
-                    Ok(false) => {
-                        if up.is_finished() {
-                            break Ok(());
-                        }
-                    }
+                    Ok(false) => {}
                     Ok(true) => match pipe.read(&mut buf) {
                         // Too long to be a frame: dropped whole, never
                         // passed on cut.
@@ -576,6 +576,9 @@ pub(crate) mod wire {
                     "the relay's thread to the engine panicked",
                 ))
             });
+            if device.is_closed() {
+                return Err(crate::device::stopped());
+            }
             down.and(up)
         })
     }

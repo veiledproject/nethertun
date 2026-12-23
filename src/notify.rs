@@ -70,7 +70,7 @@ impl Action {
 /// panic of the task's waker go no further: the waker is the program's
 /// code, and the thread that wakes it may be the notifier's own, or an
 /// owner's destructor that still has to close what it waits on.
-fn wake(waker: Waker) {
+pub(crate) fn wake(waker: Waker) {
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| waker.wake()));
 }
 

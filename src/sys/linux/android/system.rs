@@ -220,7 +220,10 @@ impl Attached {
         // SAFETY: `array` is a live array.
         let n = unsafe { len(self.env, array) };
         self.thrown("reading an array's length")?;
-        Ok(usize::try_from(n).unwrap_or(0).min(max))
+        usize::try_from(n)
+            .ok()
+            .filter(|n| *n <= max)
+            .ok_or_else(|| io::Error::other("an array of java is longer than the crate reads"))
     }
 
     /// Returns element `i` of the object array `array`, a local reference.
@@ -276,14 +279,14 @@ impl Attached {
     }
 
     /// Calls `each` with every element of `list`, a `java.util.List`, at
-    /// most [`MAX_ITEMS`] of them.
+    /// most [`MAX_ITEMS`] of them, and returns whether that was all.
     fn each(
         &self,
         list: JObject,
         mut each: impl FnMut(JObject) -> io::Result<()>,
-    ) -> io::Result<()> {
+    ) -> io::Result<bool> {
         if list.is_null() {
-            return Ok(());
+            return Ok(true);
         }
         let m = self.methods(
             c"java/util/List",
@@ -306,7 +309,7 @@ impl Attached {
             self.drop_local(item);
             r?;
         }
-        Ok(())
+        Ok(n <= MAX_ITEMS)
     }
 }
 
@@ -469,7 +472,7 @@ struct Network {
     rank: u32,
     routes: Routes,
     /// The name servers the system asks for the network, in order.
-    servers: Vec<IpAddr>,
+    servers: Option<Vec<IpAddr>>,
 }
 
 /// The routes of a network: each one's destination and gateway.
@@ -480,7 +483,7 @@ type Routes = Vec<(Prefix, Option<IpAddr>)>;
 struct Link {
     name: String,
     routes: Routes,
-    servers: Vec<IpAddr>,
+    servers: Option<Vec<IpAddr>>,
 }
 
 /// Reads the name, the routes and the name servers of `props`, a network's
@@ -524,16 +527,17 @@ fn link_of(
     env.drop_local(list);
     walked?;
     let list = env.call(props, link[2], &[])?;
-    let mut servers = Vec::new();
+    let mut servers = Some(Vec::new());
     let walked = env.each(list, |a| {
-        if let Some(p) = prefix_of(&env.text_from(a, host)?, None)
-            && servers.len() < crate::MAX_SERVERS
-        {
-            servers.push(p.address());
+        // One that cannot be read leaves the others without meaning.
+        match (prefix_of(&env.text_from(a, host)?, None), &mut servers) {
+            (Some(p), Some(s)) => s.push(p.address()),
+            _ => servers = None,
         }
         Ok(())
     });
     env.drop_local(list);
+    let servers = servers.filter(|_| walked.as_ref().is_ok_and(|all| *all));
     walked?;
     Ok(Link {
         name,
@@ -785,19 +789,28 @@ fn system_resolvers_in(
     context: JObject,
 ) -> io::Result<Vec<crate::resolver::SystemResolvers>> {
     let indexes = indexes(env)?;
-    Ok(networks(env, context)?
-        .into_iter()
-        .filter(|n| !n.servers.is_empty())
-        .map(|n| crate::resolver::SystemResolvers {
+    let mut out = Vec::new();
+    for n in networks(env, context)? {
+        let servers = n.servers.ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("the servers of {} cannot all be read", n.name),
+            )
+        })?;
+        if servers.is_empty() {
+            continue;
+        }
+        out.push(crate::resolver::SystemResolvers {
             index: indexes
                 .iter()
                 .find(|(name, _)| *name == n.name)
                 .map_or(0, |(_, i)| *i),
             interface: n.name,
-            servers: n.servers,
+            servers,
             domains: Vec::new(),
-        })
-        .collect())
+        });
+    }
+    Ok(out)
 }
 
 /// Binds the socket `fd` to the system's network on interface `index`.

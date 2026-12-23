@@ -652,10 +652,15 @@ fn written_over() -> io::Error {
 }
 
 /// A live writer has finished its write. A lease renewed with the same
-/// contents as before the write is still the system's.
+/// contents as before the write is still the system's; a file of the
+/// crate's own that a refused write left in place is still the crate's.
 fn still_ours(current: Option<&str>, journal: Option<&Written>) -> bool {
-    current
-        .is_some_and(|file| journal.map_or_else(|| file.starts_with(HEADING), |w| file == w.after))
+    current.is_some_and(|file| {
+        journal.map_or_else(
+            || file.starts_with(HEADING),
+            |w| file == w.after || file.starts_with(HEADING) && w.before.as_deref() == Some(file),
+        )
+    })
 }
 
 /// A description that releases the last set can still fail its check.

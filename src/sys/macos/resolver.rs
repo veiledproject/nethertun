@@ -423,9 +423,11 @@ fn listed(said: &str) -> io::Result<Vec<crate::resolver::SystemResolvers>> {
             });
             continue;
         }
-        let (Some(r), Some((key, value))) = (at.as_mut(), line.split_once(" : ")) else {
+        let Some(r) = at.as_mut() else {
             continue;
         };
+        // A line without its value is read as one with an empty value.
+        let (key, value) = line.split_once(" :").unwrap_or((line, ""));
         let (key, value) = (key.trim(), value.trim());
         if key.starts_with("nameserver[") {
             let address = value.split('%').next().unwrap_or_default().parse();
@@ -502,7 +504,13 @@ mod tests {
         assert_eq!(r[0].domains, Vec::<String>::new());
         assert_eq!(r[1].domains, ["corp.example"]);
         // A server left out in silence would pass for none.
-        assert!(listed("resolver #1\n  nameserver[0] : not an address\n").is_err());
+        for bad in [
+            "nameserver[0] : not an address",
+            "nameserver[0] : ",
+            "nameserver[0]",
+        ] {
+            assert!(listed(&format!("resolver #1\n  {bad}\n")).is_err(), "{bad}");
+        }
         assert!(listed(&"resolver #1\n".repeat(MAX_LINES + 1)).is_err());
         assert_eq!(listed(&"resolver #1\n".repeat(MAX_LINES)).unwrap(), vec![]);
         for n in 0..said.len() {

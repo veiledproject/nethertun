@@ -125,16 +125,20 @@ impl Tunnel {
     /// and resolvers, as an interface the crate made takes them when it
     /// goes. A change in progress on another thread, such as a route in
     /// reserve moving, finishes first, and none reaches the provider after.
-    pub(crate) fn close(&self) {
+    ///
+    /// # Errors
+    ///
+    /// Fails where the provider does not say that it cleared them. A later
+    /// call asks it again.
+    pub(crate) fn close(&self) -> io::Result<()> {
         let mut given = self.given();
-        if given.closed {
-            return;
-        }
         given.closed = true;
-        if given.handed {
-            let _ = self.hand(None);
-        }
         given.acknowledged = None;
+        if given.handed {
+            self.hand(None)?;
+            given.handed = false;
+        }
+        Ok(())
     }
 
     /// Moves a route beside a change in progress. Give the provider
@@ -243,6 +247,7 @@ impl Tunnel {
             mac: None,
             addresses: link.addresses,
             routes,
+            mtus_differ: false,
             moved: None,
         })
     }
@@ -389,7 +394,7 @@ mod tests {
         let held = t.given().acknowledged.clone().unwrap();
         assert_eq!(held.addresses.len(), 1);
         assert!(!held.routes.contains(&other));
-        t.close();
+        t.close().unwrap();
     }
 
     #[test]
@@ -412,13 +417,16 @@ mod tests {
         // A route the provider refused is not taken as held.
         assert_eq!(t.state().unwrap().routes, []);
 
-        answer(Answer::Took);
-        t.close();
+        // A close the provider refuses fails, and the next asks it again.
+        assert!(t.close().is_err());
         assert_eq!(handed(), [true, true, false]);
+        answer(Answer::Took);
+        t.close().unwrap();
+        assert_eq!(handed(), [true, true, false, false]);
         // Nothing reaches the provider once the interface goes.
         t.commit().unwrap();
-        t.close();
-        assert_eq!(handed(), [true, true, false]);
+        t.close().unwrap();
+        assert_eq!(handed(), [true, true, false, false]);
     }
 
     #[test]
@@ -439,7 +447,7 @@ mod tests {
         });
         let taken = t.given().acknowledged.clone().unwrap();
         assert!(taken.routes.contains(&later), "{:?}", taken.routes);
-        t.close();
+        t.close().unwrap();
     }
 
     #[test]
@@ -447,7 +455,7 @@ mod tests {
         let _serial = crate::state::serial();
         HANDED.lock().unwrap().clear();
         let (t, _) = tunnel();
-        t.close();
+        t.close().unwrap();
         assert_eq!(handed(), [false; 0]);
     }
 }

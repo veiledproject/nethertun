@@ -3381,16 +3381,18 @@ impl Interface {
     /// Ends a packet tunnel's changes and clears the settings it gave its
     /// provider, as the interface goes; an interface the crate made goes
     /// with its device.
-    pub(crate) fn close(&self) {
-        if let Interface::Tunnel(t) = self {
-            t.close();
+    pub(crate) fn close(&self) -> io::Result<()> {
+        match self {
+            Interface::Tunnel(t) => t.close(),
+            Interface::Kernel(_) => Ok(()),
         }
     }
 
     /// Takes back what the crate keeps of an interface it made, once.
-    pub(crate) fn let_go(&self) {
-        if let Interface::Kernel(k) = self {
-            k.let_go();
+    pub(crate) fn let_go(&self) -> io::Result<()> {
+        match self {
+            Interface::Kernel(k) => k.let_go(),
+            Interface::Tunnel(_) => Ok(()),
         }
     }
 
@@ -3610,21 +3612,25 @@ pub(crate) struct Kernel {
 
 impl Drop for Kernel {
     fn drop(&mut self) {
-        self.let_go();
+        let _ = self.let_go();
     }
 }
 
 impl Kernel {
     /// Forgets the interface's networks without a route and takes its
-    /// resolvers back, once: a later interface may get its index.
-    fn let_go(&self) {
-        if self.made.swap(false, std::sync::atomic::Ordering::AcqRel) {
+    /// resolvers back, once: a later interface may get its index. Where the
+    /// system refuses the resolvers, a later call tries again.
+    fn let_go(&self) -> io::Result<()> {
+        use std::sync::atomic::Ordering;
+        if self.made.load(Ordering::Acquire) {
             let index = u16::try_from(self.index).unwrap_or(0);
             BARE.lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .retain(|(_, i)| *i != index);
-            let _ = set_entry(self.index, &self.name, None, UNTAGGED);
+            set_entry(self.index, &self.name, None, UNTAGGED)?;
+            self.made.store(false, Ordering::Release);
         }
+        Ok(())
     }
 }
 
@@ -3943,6 +3949,7 @@ impl Kernel {
             mac: link.mac,
             addresses: link.addresses,
             routes: routes_of(self.index, tag)?,
+            mtus_differ: false,
             moved: None,
         })
     }

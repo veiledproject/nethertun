@@ -1216,6 +1216,21 @@ mod tests {
             &[Route::new("10.1.2.0/24".parse().unwrap()).with_mtu(1200)],
         );
         assert_eq!(m.mtu_to(dst), Some(1200));
+        // One in reserve too: the address brings no plain one beside it.
+        let network = Route::new("10.1.2.0/24".parse().unwrap())
+            .reserve()
+            .with_mtu(1200);
+        let config = crate::Config::new("nt0")
+            .with_address("10.1.2.1/24".parse().unwrap())
+            .with_network_preference(crate::Preference::Reserve)
+            .with_route(network)
+            .with_networks()
+            .unwrap();
+        for m in [Mtus::default(), Mtus::holding_reserve()] {
+            m.set(&config.bringing(), config.routes());
+            m.reserve_moved(&network.held_preference(None), true);
+            assert_eq!(m.mtu_to(dst), Some(1200));
+        }
         // Where the system holds routes in reserve itself, they count.
         let m = Mtus::default();
         m.set(&[], &[reserve.with_mtu(1100)]);

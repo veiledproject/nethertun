@@ -556,6 +556,11 @@ impl OvFile {
         Ok(r.done.is_some())
     }
 
+    /// Ends the wait of an async task on the file, and wakes it.
+    pub(crate) fn forget_waits(&self) {
+        crate::notify::forget(self.waits);
+    }
+
     /// Has `waker` woken once a read will not wait: the pending read, which
     /// this starts where none is, has finished. Where another thread's read
     /// holds the file, the waker is woken shortly to look again.

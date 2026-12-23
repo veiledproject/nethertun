@@ -99,7 +99,7 @@ fn routing(resolvers: &Resolvers) -> Vec<String> {
 /// How a link looks up names on its local network: over LLMNR and over
 /// Multicast DNS, each as `resolvectl` writes it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct LocalNames([&'static str; 2]);
+pub(crate) struct LocalNames([&'static str; 2]);
 
 /// The settings of [`LocalNames`], as `resolvectl` names them.
 const LOCAL_NAMES: [&str; 2] = ["llmnr", "mdns"];
@@ -112,6 +112,17 @@ impl LocalNames {
     /// Returns the settings of a link that neither asks nor answers.
     pub(super) fn off() -> LocalNames {
         LocalNames(["no"; 2])
+    }
+
+    /// Returns `now` with each setting that is off as it is in this one.
+    fn over(&self, now: &LocalNames) -> LocalNames {
+        let mut to = *now;
+        for (to, before) in to.0.iter_mut().zip(self.0) {
+            if *to == "no" {
+                *to = before;
+            }
+        }
+        to
     }
 }
 
@@ -187,6 +198,14 @@ pub(super) fn set_local_names(index: u32, to: &LocalNames) -> io::Result<()> {
     })
 }
 
+/// Gives the link `index` back `before`, how it looked local names up
+/// before the crate turned that off: each way that is still off, since
+/// another program set the others since.
+pub(super) fn restore_local_names(index: u32, before: &LocalNames) -> io::Result<()> {
+    let now = local_names(index)?;
+    set_local_names(index, &before.over(&now))
+}
+
 /// The longest server or domain kept of what a link held.
 const MAX_ITEM: usize = 255;
 
@@ -217,6 +236,15 @@ fn item_ok(item: &str) -> bool {
 }
 
 impl Before {
+    /// Returns what a link holds once the crate gave it `r`.
+    fn of(r: &Resolvers) -> Before {
+        Before {
+            servers: r.servers().iter().map(ToString::to_string).collect(),
+            domains: routing(r),
+            default_route: Some(r.domains().is_empty()),
+        }
+    }
+
     /// Returns the words of a ledger's line that keep this: whether the
     /// link was a default route, the number of servers, the servers, then
     /// the domains.
@@ -290,33 +318,36 @@ impl Before {
     }
 
     /// Returns what the link is to hold when the crate takes its resolvers
-    /// back, from this, what it held before, `set`, what it held once the
-    /// crate set it, and `now`, what it holds: each of its settings as it
-    /// was before where it still holds what the crate set, and as it is
-    /// otherwise, since another program set it since, or a putting back
-    /// cut short put it back already. Where what the crate set is not
-    /// known, every setting stays as it is.
-    fn kept_over(&self, set: Option<&Before>, now: &Before) -> Before {
-        let Some(set) = set else {
-            return now.clone();
-        };
+    /// back, from this, what it held before, `sets`, each of what it held
+    /// once the crate set it, and `now`, what it holds: each of its
+    /// settings as it was before where it still holds what the crate set,
+    /// and as it is otherwise, since another program set it since, or a
+    /// putting back cut short put it back already. Where what the crate set
+    /// is not known, every setting stays as it is.
+    fn kept_over(&self, sets: &[&Before], now: &Before) -> Before {
         let sorted = |items: &[String]| {
             let mut items = items.to_vec();
             items.sort();
             items
         };
         Before {
-            servers: if now.servers == set.servers {
+            servers: if sets.iter().any(|set| now.servers == set.servers) {
                 self.servers.clone()
             } else {
                 now.servers.clone()
             },
-            domains: if sorted(&now.domains) == sorted(&set.domains) {
+            domains: if sets
+                .iter()
+                .any(|set| sorted(&now.domains) == sorted(&set.domains))
+            {
                 self.domains.clone()
             } else {
                 now.domains.clone()
             },
-            default_route: if now.default_route == set.default_route {
+            default_route: if sets
+                .iter()
+                .any(|set| now.default_route == set.default_route)
+            {
                 self.default_route
             } else {
                 now.default_route
@@ -383,11 +414,14 @@ struct Claim {
     owner: String,
     tag: u8,
     before: Before,
-    /// What the link held once the process set it, which a run killed
-    /// before it was recorded leaves unknown: each setting the link still
+    /// What the link held once a process set it: each setting the link still
     /// holds as it was then gets its value of `before` back, and one it
     /// holds otherwise is another's since, and stays.
     set: Option<Before>,
+    /// What the process is giving the link in place of `set`, recorded
+    /// before it does: of a run killed meanwhile, the link may hold each
+    /// setting either way.
+    giving: Option<Before>,
 }
 
 /// Returns whether `name` is an interface's name a claim keeps: what the
@@ -397,6 +431,11 @@ fn name_ok(name: &str) -> bool {
 }
 
 impl Claim {
+    /// Returns what the link may hold of the crate's.
+    fn sets(&self) -> Vec<&Before> {
+        self.set.iter().chain(&self.giving).collect()
+    }
+
     /// Returns the claim's line in [`claims`].
     fn line(&self) -> String {
         let mut line = format!(
@@ -409,7 +448,7 @@ impl Claim {
         );
         // `--` is no item and no word of what a link held, so it tells
         // where the one ends and the other starts.
-        if let Some(set) = &self.set {
+        for set in self.sets() {
             line.push_str(" -- ");
             line.push_str(&set.words());
         }
@@ -421,7 +460,7 @@ impl Claim {
     fn parse(line: &str) -> Option<Claim> {
         let words: Vec<&str> = line
             .split(' ')
-            .take(4 + 2 * (2 + 2 * MAX_ITEMS) + 2)
+            .take(4 + 3 * (2 + 2 * MAX_ITEMS) + 3)
             .collect();
         let [index, name, owner, tag, rest @ ..] = &words[..] else {
             return None;
@@ -430,17 +469,21 @@ impl Claim {
         if !name_ok(name) || !owner_ok {
             return None;
         }
-        let (before, set) = match rest.iter().position(|w| *w == "--") {
-            Some(at) => (&rest[..at], Some(Before::parse(&rest[at + 1..])?)),
-            None => (rest, None),
-        };
+        let mut parts = rest.split(|w| *w == "--").map(Before::parse);
+        let before = parts.next()??;
+        let set = parts.next().map(|p| p.ok_or(())).transpose().ok()?;
+        let giving = parts.next().map(|p| p.ok_or(())).transpose().ok()?;
+        if parts.next().is_some() {
+            return None;
+        }
         Some(Claim {
             index: index.parse().ok()?,
             name: (*name).to_string(),
             owner: (*owner).to_string(),
             tag: tag.parse().ok()?,
-            before: Before::parse(before)?,
+            before,
             set,
+            giving,
         })
     }
 }
@@ -511,7 +554,8 @@ fn with_claims<T>(
     Ok(out)
 }
 
-/// Claims the link `index`, named `name`, for this process with `tag`, and
+/// Claims the link `index`, named `name`, for this process with `tag`, to
+/// give it `giving`, and
 /// returns what it held before: what a process that has ended kept for it
 /// where one did, taken on here, and otherwise what it holds now.
 ///
@@ -519,7 +563,7 @@ fn with_claims<T>(
 ///
 /// Fails with [`io::ErrorKind::AlreadyExists`] where another process that
 /// runs holds it, and fails where whether it runs cannot be read.
-fn claim(index: u32, name: &str, tag: u8) -> io::Result<Before> {
+fn claim(index: u32, name: &str, tag: u8, giving: &Before) -> io::Result<Before> {
     if !name_ok(name) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -545,11 +589,11 @@ fn claim(index: u32, name: &str, tag: u8) -> io::Result<Before> {
             // others since, and what they hold now is what goes back.
             if c.owner != me {
                 let now = Before::read(index)?;
-                c.before = c.before.kept_over(c.set.as_ref(), &now);
+                c.before = c.before.kept_over(&c.sets(), &now);
             }
             c.owner = me.to_string();
             c.tag = tag;
-            c.set = None;
+            c.giving = Some(giving.clone());
             return Ok(c.before.clone());
         }
         if all.len() >= MAX_HELD {
@@ -562,9 +606,23 @@ fn claim(index: u32, name: &str, tag: u8) -> io::Result<Before> {
             owner: me.to_string(),
             tag,
             before: before.clone(),
-            set: None,
+            set: Some(giving.clone()),
+            giving: None,
         });
         Ok(before)
+    })
+}
+
+/// Records what this process is about to give the link `index`, which it
+/// holds, in place of what it gave it before, with `before`, what the link
+/// is to get back.
+fn intend(index: u32, before: &Before, giving: &Before) -> io::Result<()> {
+    with_claims(|all, me, _| {
+        for c in all.iter_mut().filter(|c| c.index == index && c.owner == me) {
+            c.before = before.clone();
+            c.giving = Some(giving.clone());
+        }
+        Ok(())
     })
 }
 
@@ -576,6 +634,7 @@ fn settled(index: u32, tag: u8, before: &Before, set: &Before) -> io::Result<()>
             c.tag = tag;
             c.before = before.clone();
             c.set = Some(set.clone());
+            c.giving = None;
         }
         Ok(())
     })
@@ -627,7 +686,7 @@ pub(crate) fn recover(tag: u8) -> io::Result<()> {
             if gone() || names.get(&c.index) != Some(&c.name) {
                 continue;
             }
-            let back = put_back_over(c.index, &c.before, c.set.as_ref());
+            let back = put_back_over(c.index, &c.before, &c.sets());
             if let Err(e) = back {
                 failed.get_or_insert(e);
                 kept.push(c);
@@ -664,14 +723,14 @@ fn put_back(index: u32, before: &Before) -> io::Result<()> {
 }
 
 /// Puts back what the link `index` held before the crate set its
-/// resolvers, `before`, over `set`, what it held once the crate set them:
+/// resolvers, `before`, over `sets`, what it held once the crate set them:
 /// only the settings it still holds as the crate set them, as
 /// [`Before::kept_over`] says, each written only where it changes. A
 /// setting another program changed since stays, and so does one a putting
 /// back cut short put back already, so that the next finishes it.
-fn put_back_over(index: u32, before: &Before, set: Option<&Before>) -> io::Result<()> {
+fn put_back_over(index: u32, before: &Before, sets: &[&Before]) -> io::Result<()> {
     let now = Before::read(index)?;
-    let to = before.kept_over(set, &now);
+    let to = before.kept_over(sets, &now);
     let link = index.to_string();
     let list = |what: &str, items: &[String]| {
         let mut args = vec![what.to_string(), link.clone()];
@@ -755,7 +814,7 @@ pub(crate) fn set(
         // What another program, such as a network manager, set on the link
         // since stays. Where the taking back fails, the claim stays.
         if !gone() {
-            put_back_over(index, &h.before, h.set.as_ref())?;
+            put_back_over(index, &h.before, &h.set.iter().collect::<Vec<_>>())?;
         }
         release(index)?;
         held.remove(&index);
@@ -773,13 +832,18 @@ pub(crate) fn set(
         // manager changed as the one to restore, on disk as well.
         let unchanged = |e: io::Error| io::Error::new(e.kind(), crate::error::TakenBack(e));
         let now = Before::read(index).map_err(unchanged)?;
-        h.before = h.before.kept_over(h.set.as_ref(), &now);
+        let before = h.before.kept_over(&h.set.iter().collect::<Vec<_>>(), &now);
+        intend(index, &before, &Before::of(r)).map_err(unchanged)?;
+        h.before = before;
         let set = match apply(index, r) {
             Ok(set) => set,
             Err(e) => {
                 // Restore the link as we found it. Reapplying our last
                 // set here or in the caller would overwrite a new lease.
                 if put_back(index, &now).is_ok() {
+                    if let Some(set) = &h.set {
+                        let _ = settled(index, h.tag, &h.before, set);
+                    }
                     return Err(unchanged(e));
                 }
                 h.set = Before::read(index).ok();
@@ -799,7 +863,7 @@ pub(crate) fn set(
     }
     // Claimed, with what the link held, before the change, so that a run
     // killed part way leaves what the next run puts back.
-    let before = claim(index, name, tag)?;
+    let before = claim(index, name, tag, &Before::of(r))?;
     let applied = apply(index, r);
     // A change that failed part way is undone, and the claim goes with it;
     // where either fails, the process keeps the link, for a later removal
@@ -826,9 +890,7 @@ pub(crate) fn set(
     }
     let set = applied?;
     // What the link holds now is what a later process looks for before it
-    // takes on what the link held before. A run killed before this is
-    // recorded leaves a claim that the next process does not take on, and
-    // what the link holds then goes back in its place.
+    // takes on what the link held before.
     settled(index, tag, &before, &set)
 }
 
@@ -922,12 +984,37 @@ fn every_line(said: &str) -> io::Result<Vec<(u32, String, Vec<String>)>> {
 const MAX_RESOLV_CONF: u64 = 64 << 10;
 const MAX_LINKS: usize = 4096;
 
+/// Returns whether `inet_aton` takes `text` for an IPv4 address: one to four
+/// numbers, each decimal, octal after `0` or hexadecimal after `0x`, whose
+/// last fills the bytes the others leave.
+fn is_inet_aton(text: &str) -> bool {
+    let parts: Vec<&str> = text.split('.').take(5).collect();
+    let number = |part: &str| {
+        let (digits, radix) = match part.strip_prefix("0x").or(part.strip_prefix("0X")) {
+            Some(hex) => (hex, 16),
+            None if part.len() > 1 && part.starts_with('0') => (&part[1..], 8),
+            None => (part, 10),
+        };
+        // `from_str_radix` takes a sign.
+        digits
+            .starts_with(|c: char| c.is_ascii_hexdigit())
+            .then(|| u32::from_str_radix(digits, radix).ok())
+            .flatten()
+    };
+    let Some((last, first)) = parts.split_last().filter(|(_, first)| first.len() < 4) else {
+        return false;
+    };
+    let bits = 32 - 8 * u32::try_from(first.len()).unwrap_or(0);
+    first.iter().all(|p| number(p).is_some_and(|n| n <= 255))
+        && number(last).is_some_and(|n| u64::from(n) < 1 << bits)
+}
+
 /// Reads the servers a `resolv.conf` names, in order.
 ///
 /// # Errors
 ///
 /// Fails where a server the system's lookups take cannot be read: they take
-/// an IPv4 address in the short forms of `inet_aton` too, such as `10.1`,
+/// an IPv4 address in the other forms of `inet_aton` too, such as `10.1`,
 /// and pass over what is no address at all.
 fn conf_servers(text: &str) -> io::Result<Vec<IpAddr>> {
     let mut servers = Vec::new();
@@ -945,12 +1032,7 @@ fn conf_servers(text: &str) -> io::Result<Vec<IpAddr>> {
                     "/etc/resolv.conf names more servers than the crate reads",
                 ));
             }
-            Err(_)
-                if address.starts_with(|c: char| c.is_ascii_digit())
-                    && address
-                        .bytes()
-                        .all(|b| b.is_ascii_hexdigit() || b == b'.' || b == b'x' || b == b'X') =>
-            {
+            Err(_) if is_inet_aton(address) => {
                 return Err(unread("the server of /etc/resolv.conf", named));
             }
             Err(_) => {}
@@ -1006,13 +1088,21 @@ pub(crate) fn system() -> io::Result<Vec<SystemResolvers>> {
         links_servers(
             &resolvectl(&["dns".to_string()])?,
             &resolvectl(&["domain".to_string()])?,
+            &resolvectl(&["default-route".to_string()])?,
         )?
     } else {
         Vec::new()
     };
     let mut servers = conf()?;
     if runs {
-        servers.retain(|s| !STUBS.contains(s) && !out.iter().any(|r| r.servers.contains(s)));
+        // One a link asks for its own domains alone is named here for the
+        // others.
+        servers.retain(|s| {
+            !STUBS.contains(s)
+                && !out
+                    .iter()
+                    .any(|r| r.domains.is_empty() && r.servers.contains(s))
+        });
     }
     if !servers.is_empty() {
         out.push(SystemResolvers {
@@ -1025,10 +1115,12 @@ pub(crate) fn system() -> io::Result<Vec<SystemResolvers>> {
     Ok(out)
 }
 
-/// Returns the servers of each link, from what `resolvectl dns` and
-/// `resolvectl domain` said.
-fn links_servers(dns: &str, domain: &str) -> io::Result<Vec<SystemResolvers>> {
+/// Returns the servers of each link, from what `resolvectl dns`, `domain`
+/// and `default-route` said: once for every name, where the link answers
+/// for those no domain takes elsewhere, and once for its own domains.
+fn links_servers(dns: &str, domain: &str, default_route: &str) -> io::Result<Vec<SystemResolvers>> {
     let domains = every_line(domain)?;
+    let default_routes = every_line(default_route)?;
     let mut out = Vec::new();
     for (index, interface, items) in every_line(dns)? {
         let servers = items
@@ -1044,23 +1136,40 @@ fn links_servers(dns: &str, domain: &str) -> io::Result<Vec<SystemResolvers>> {
             .iter()
             .find(|(i, _, _)| *i == index)
             .map_or(&[][..], |(_, _, d)| d);
-        let domains = if listed.iter().any(|d| d == "~.") {
-            Vec::new()
-        } else {
-            listed
-                .iter()
-                .map(|d| {
-                    domain_text(d.trim_start_matches('~'))
-                        .ok_or_else(|| unread("resolvectl's domain", d))
-                })
-                .collect::<io::Result<_>>()?
+        let named: Vec<String> = listed
+            .iter()
+            .filter(|d| *d != "~.")
+            .map(|d| {
+                domain_text(d.trim_start_matches('~'))
+                    .ok_or_else(|| unread("resolvectl's domain", d))
+            })
+            .collect::<io::Result<_>>()?;
+        let said = default_routes
+            .iter()
+            .find(|(i, _, _)| *i == index)
+            .and_then(|(_, _, items)| items.first());
+        let default = match said.map(String::as_str) {
+            // The servers of no link are asked for every name.
+            _ if index == 0 => true,
+            Some("yes") => true,
+            Some("no") => false,
+            Some(other) => return Err(unread("resolvectl's default route", other)),
+            // What it is where nobody set it: a link that came since.
+            None => listed.is_empty() || !listed.iter().all(|d| d.starts_with('~')),
         };
-        out.push(SystemResolvers {
-            interface,
+        let every = default || listed.iter().any(|d| d == "~.");
+        let resolvers = |domains: Vec<String>| SystemResolvers {
+            interface: interface.clone(),
             index,
-            servers,
+            servers: servers.clone(),
             domains,
-        });
+        };
+        if every {
+            out.push(resolvers(Vec::new()));
+        }
+        if !named.is_empty() {
+            out.push(resolvers(named));
+        }
     }
     Ok(out)
 }
@@ -1120,6 +1229,7 @@ mod tests {
                 default_route: Some(true),
             },
             set: None,
+            giving: None,
         };
         let line = claim.line();
         assert_eq!(line, "5 -eth0 p12.34 201 yes 1 192.0.2.53 ~.");
@@ -1137,10 +1247,22 @@ mod tests {
             both,
             "5 -eth0 p12.34 201 yes 1 192.0.2.53 ~. -- no 1 10.7.0.53"
         );
-        assert_eq!(Claim::parse(&both), Some(set));
+        assert_eq!(Claim::parse(&both).as_ref(), Some(&set));
+        // With what it was giving the link in its place.
+        let giving = Claim {
+            giving: Some(Before::of(
+                &Resolvers::new(["10.7.0.54".parse().unwrap()]).with_domain("corp.example"),
+            )),
+            ..set
+        };
+        let both = giving.line();
+        assert!(both.ends_with(" -- no 1 10.7.0.54 ~corp.example"), "{both}");
+        assert_eq!(Claim::parse(&both), Some(giving));
         for bad in [
             "5 eth0 p1.2 4 - 0 --",
             "5 eth0 p1.2 4 - 0 -- x",
+            "5 eth0 p1.2 4 - 0 -- - 0 --",
+            "5 eth0 p1.2 4 - 0 -- - 0 -- - 0 -- - 0",
             "5 eth0 p1.2 4 -- - 0",
         ] {
             assert_eq!(Claim::parse(bad), None, "{bad}");
@@ -1204,24 +1326,53 @@ mod tests {
     fn a_server_that_cannot_be_read_is_told() {
         let dns = "Global:\nLink 7 (nt0): 10.7.0.53 fd00::53%7\nLink 8 (nt1):\n";
         let domain = "Global: lan\nLink 7 (nt0): ~corp.example _tcp.local\n";
-        let all = links_servers(dns, domain).unwrap();
-        assert_eq!(all.len(), 1);
-        assert_eq!((all[0].index, all[0].servers.len()), (7, 2));
-        assert_eq!(all[0].domains, ["corp.example", "_tcp.local"]);
-        let every = links_servers(dns, "Link 7 (nt0): ~. lan\n").unwrap();
-        assert_eq!(every[0].domains, Vec::<String>::new());
+        let domains = |domain: &str, route: &str| -> Vec<Vec<String>> {
+            let all = links_servers(dns, domain, route).unwrap();
+            for r in &all {
+                assert_eq!((r.index, r.servers.len()), (7, 2));
+            }
+            all.into_iter().map(|r| r.domains).collect()
+        };
+        let (yes, no) = ("Link 7 (nt0): yes\n", "Link 7 (nt0): no\n");
+        let own = vec!["corp.example".to_string(), "_tcp.local".to_string()];
+        assert_eq!(domains(domain, no), std::slice::from_ref(&own));
+        assert_eq!(domains("Link 7 (nt0): ~. lan\n", no).len(), 2);
+        // A search domain leaves a default link its other names.
+        assert_eq!(domains(domain, yes), [vec![], own]);
+        assert_eq!(
+            domains("Link 7 (nt0): lan\n", yes),
+            [vec![], vec!["lan".to_string()]]
+        );
+        // A link that is no default and has no domain is asked nothing.
+        assert_eq!(domains("Link 7 (nt0):\n", no), Vec::<Vec<String>>::new());
+        // Where nothing is said, as systemd-resolved has it by itself.
+        assert_eq!(domains("Link 7 (nt0): lan\n", "").len(), 2);
+        assert_eq!(domains("Link 7 (nt0): ~lan\n", "").len(), 1);
+        assert!(links_servers(dns, domain, "Link 7 (nt0): maybe\n").is_err());
         for bad in [
             "Link 7 (nt0): 10.7.0.53 what".to_string(),
             "Link 7 (nt0) 10.7.0.53".to_string(),
             format!("Link 7 (nt0): {}", "10.7.0.53 ".repeat(MAX_ITEMS + 1)),
             "Link 7 (nt0): 10.7.0.53\n".repeat(MAX_LINKS + 1),
         ] {
-            assert!(links_servers(&bad, domain).is_err());
+            assert!(links_servers(&bad, domain, no).is_err());
         }
         for n in 0..dns.len() {
-            let _ = links_servers(&dns[..n], domain);
-            let _ = links_servers(dns, &domain[..n.min(domain.len())]);
+            let _ = links_servers(&dns[..n], domain, yes);
+            let _ = links_servers(dns, &domain[..n.min(domain.len())], yes);
+            let _ = links_servers(dns, domain, &yes[..n.min(yes.len())]);
         }
+    }
+
+    #[test]
+    fn each_way_of_local_names_goes_back_alone() {
+        let before = LocalNames(["yes", "resolve"]);
+        assert_eq!(before.over(&LocalNames::off()), before);
+        // Another program turned one on since: it stays as that has it.
+        assert_eq!(
+            before.over(&LocalNames(["resolve", "no"])),
+            LocalNames(["resolve", "resolve"])
+        );
     }
 
     #[test]
@@ -1236,11 +1387,18 @@ mod tests {
         );
         // What the system passes over is no server of its.
         assert_eq!(
-            read("nameserver\nnameserver what\nnameservers 10.0.0.1\n").unwrap(),
+            read("nameserver\nnameserver what\nnameservers 10.0.0.1\nnameserver 999.999.999.999\nnameserver 1.2.3.4.5\nnameserver 4294967296\nnameserver 09.1\nnameserver 0x\n").unwrap(),
             some(&[])
         );
         // What it takes and the crate cannot read is told.
-        for bad in ["10.1", "010.0.0.1", "0x0a000001"] {
+        for bad in [
+            "10.1",
+            "010.0.0.1",
+            "0x0a000001",
+            "0XA.1",
+            "167772161",
+            "10.0.256",
+        ] {
             assert!(
                 conf_servers(&format!("nameserver {bad}\n")).is_err(),
                 "{bad}"
@@ -1300,25 +1458,28 @@ mod tests {
         let before = b(&["192.0.2.1"], &["lan.example"], true);
         let set = b(&["10.7.0.53"], &["~corp.example"], false);
         // The link holds what the crate set: all of it goes back.
-        assert_eq!(before.kept_over(Some(&set), &set), before);
+        assert_eq!(before.kept_over(&[&set], &set), before);
         // A network manager gave it other servers and domains since: they
         // stay, and only the setting it left goes back.
         let lease = b(&["192.0.2.9"], &["new.example"], false);
         assert_eq!(
-            before.kept_over(Some(&set), &lease),
+            before.kept_over(&[&set], &lease),
             b(&["192.0.2.9"], &["new.example"], true)
         );
         // A putting back cut short after the domains and the default route
         // is finished by the next: the servers go back, and nothing else
         // is written again.
         let partly = b(&["10.7.0.53"], &["lan.example"], true);
-        assert_eq!(before.kept_over(Some(&set), &partly), before);
+        assert_eq!(before.kept_over(&[&set], &partly), before);
         // Domains in another order are the same domains.
         let set2 = b(&["10.7.0.53"], &["~a.example", "~b.example"], false);
         let now2 = b(&["10.7.0.53"], &["~b.example", "~a.example"], false);
-        assert_eq!(before.kept_over(Some(&set2), &now2), before);
+        assert_eq!(before.kept_over(&[&set2], &now2), before);
+        // A run killed as it gave the link another set left a part of each.
+        let half = b(&["10.7.0.53"], &["~a.example", "~b.example"], false);
+        assert_eq!(before.kept_over(&[&set, &set2], &half), before);
         // What the crate set is not known: everything stays.
-        assert_eq!(before.kept_over(None, &partly), partly);
+        assert_eq!(before.kept_over(&[], &partly), partly);
     }
 
     #[test]

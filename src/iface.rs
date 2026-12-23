@@ -117,11 +117,18 @@ pub(crate) fn again(index: u32) {
     }
 }
 
+/// The main routing table of Linux, `RT_TABLE_MAIN`, which holds the routes
+/// the kernel makes with an address. No other system numbers its tables.
+const MAIN_TABLE: u32 = 254;
+
 /// What the system holds of an interface, as [`sys::Interface::state`]
 /// reads it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct State {
+    /// The MTU, for IPv4 where each version has its own.
     pub(crate) mtu: u32,
+    /// Whether IPv6 has another MTU than IPv4, as Windows can hold.
+    pub(crate) mtus_differ: bool,
     pub(crate) up: bool,
     pub(crate) mac: Option<[u8; 6]>,
     /// Every address of the interface, those the system gave it itself
@@ -162,8 +169,28 @@ pub(crate) struct Interface {
     reserve: Option<Arc<crate::reserve::Reserve>>,
     /// Whether what the crate keeps of the interface went.
     retired: AtomicBool,
+    /// What the system refused to take back, which another try takes.
+    left: Mutex<Left>,
     /// Whether the program closed the interface, and it is gone.
     closed: AtomicBool,
+}
+
+/// What closing an interface has not taken back from the system yet.
+#[derive(Debug, Default)]
+struct Left {
+    /// Routes, each with its tag and whether the description named it.
+    routes: Vec<(Route, u8, bool)>,
+    /// The sets of resolvers of other interfaces that come in place of the
+    /// interface's own.
+    others: Vec<Next>,
+}
+
+/// A set of resolvers the system is to be given for another interface, and
+/// what the program's order held of that interface when it was chosen.
+#[derive(Debug)]
+struct Next {
+    set: (u32, u8, Option<crate::Resolvers>),
+    held: Option<(crate::Resolvers, u8)>,
 }
 
 /// Returns how the crate holds the routes in reserve of a tunnel the
@@ -173,14 +200,18 @@ fn reserve(
     system: Option<&crate::SystemTunnel>,
     live: &Arc<Live>,
     sys: &Arc<sys::Interface>,
+    mtus: Option<&Arc<Mtus>>,
 ) -> Option<Arc<crate::reserve::Reserve>> {
     system?;
     let to = Arc::clone(sys);
+    // The interface's own, whichever has its index by the time a route
+    // moves.
+    let mtus = mtus.cloned();
     let moves = Arc::clone(live);
     let apply: crate::reserve::Apply = Box::new(move |route, add| {
         tunnel_route(&to, route, add)?;
         follow(&moves, to.state(UNTAGGED).ok().and_then(|s| s.moved));
-        if let Some(m) = crate::state::mtus(moves.index()) {
+        if let Some(m) = &mtus {
             m.reserve_moved(route, add);
         }
         refresh_emulators();
@@ -519,7 +550,10 @@ pub(crate) fn tag_of(config: &Config) -> u8 {
 /// the same names coming in their place.
 impl Drop for Interface {
     fn drop(&mut self) {
-        self.retire();
+        // Closed already, its index may be another interface's.
+        if !self.closed.load(Ordering::Acquire) {
+            let _ = self.retire();
+        }
     }
 }
 
@@ -540,8 +574,7 @@ impl Interface {
         if self.closed.load(Ordering::Acquire) {
             return Ok(());
         }
-        self.retire();
-        self.sys.let_go();
+        let taken = self.take_back();
         device
             .close()
             .map_err(|e| Error::system(format!("{}: closing the interface", self.name()), e))?;
@@ -549,19 +582,34 @@ impl Interface {
         if self.system.is_none() || cfg!(target_os = "android") {
             self.away()?;
         }
+        if let Err(e) = taken {
+            if self.system.is_some() {
+                return Err(e);
+            }
+            // The system took much of it with the interface: what is still
+            // refused is what stays.
+            self.take_back()?;
+        }
         self.closed.store(true, Ordering::Release);
         Ok(())
     }
 
     /// Waits until the system has the interface no longer.
     fn away(&self) -> Result<()> {
-        let (name, index) = (self.name(), self.index());
+        let name = self.name();
         let end = std::time::Instant::now() + AWAY;
         loop {
-            // Linux numbers the interfaces of each network namespace anew.
+            // Linux numbers the interfaces of each network namespace anew,
+            // and the calling thread may be in another than the interface.
+            #[cfg(target_os = "linux")]
+            let there = self
+                .sys
+                .is_there()
+                .map_err(|e| Error::system(format!("{name}: closing the interface"), e))?;
+            #[cfg(not(target_os = "linux"))]
             let there = crate::system::interfaces()?
                 .iter()
-                .any(|i| i.index == index && (!cfg!(target_os = "linux") || i.name == name));
+                .any(|i| i.index == self.index());
             if !there {
                 return Ok(());
             }
@@ -584,19 +632,40 @@ impl Interface {
         Ok(())
     }
 
+    /// Takes back everything the interface changed on the system, as far as
+    /// the system lets it: what it refuses is left for the next call.
+    fn take_back(&self) -> Result<()> {
+        let retired = self.retire();
+        let let_go = self.sys.let_go();
+        retired.and(let_go).map_err(|e| {
+            Error::system(
+                format!("{}: taking back what the interface changed", self.name()),
+                e,
+            )
+        })
+    }
+
     /// Takes back the interface's routes and resolvers, and everything else
     /// the crate keeps of it, once: another interface may get its index
-    /// later.
-    fn retire(&self) {
-        if self.retired.swap(true, Ordering::AcqRel) {
-            return;
-        }
+    /// later. A later call tries again what the system refused, and changes
+    /// nothing else.
+    fn retire(&self) -> std::io::Result<()> {
+        let again = self.retired.swap(true, Ordering::AcqRel);
+        let mut left = self
+            .left
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         // The threads that move a tunnel's routes hold its settings past
         // the interface: they change nothing once it goes, before its
         // device closes, and a packet tunnel's provider is told to clear
         // the settings the interface gave it.
         #[cfg(any(target_os = "android", target_os = "ios", target_os = "macos"))]
-        self.sys.close();
+        let cleared = self.sys.close();
+        #[cfg(not(any(target_os = "android", target_os = "ios", target_os = "macos")))]
+        let cleared = Ok(());
+        if again {
+            return cleared.and(self.retry(&mut left));
+        }
         let config = self.config();
         // No route is taken from an advertisement from here on, and a change
         // of one in progress ends first: before the resolvers' lock below,
@@ -610,32 +679,79 @@ impl Interface {
         // but would leave those. A tunnel's routes are its own.
         if self.system.is_none() {
             let index = self.index();
-            let keeps = sys::KEEPS_ROUTE_MTUS;
             // Each with the tag it was added with, which its removal names.
             for (r, tag) in crate::prefer::of_interface(index) {
                 crate::prefer::forget(index, &r);
-                let given = if keeps { r } else { r.without_mtu() };
-                // On Linux the interface's own socket reaches them all, from
-                // a thread in any network namespace.
-                let _ = if cfg!(target_os = "linux") || config.routes.contains(&r) {
-                    self.sys.remove_route(&given, tag)
-                } else {
-                    sys::remove_route(index, &given, tag)
-                };
+                left.routes.push((r, tag, config.routes.contains(&r)));
             }
         }
         // The interface's set of resolvers, the description's or one given
         // with `resolver::set`, goes, and the next for its names comes.
         let index = self.index();
-        let _serial = crate::resolver::serial();
+        let serial = crate::resolver::serial();
         if let Some((_, tag)) = crate::order::of(index) {
             let given = crate::order::set(index, None, tag);
+            // One the system refuses here, `sys::Interface::let_go` takes.
             if self.system.is_none() {
                 let _ = sys::set_resolvers_of(index, None, tag);
             }
-            let _ = crate::resolver::give(&given.others);
+            left.others = given
+                .others
+                .into_iter()
+                .map(|set| Next {
+                    held: crate::order::of(set.0),
+                    set,
+                })
+                .collect();
         }
+        drop(serial);
         crate::state::gone(index);
+        cleared.and(self.retry(&mut left))
+    }
+
+    /// Tries to take back what is `left`, keeps there what the system
+    /// refuses, and returns the first refusal.
+    fn retry(&self, left: &mut Left) -> std::io::Result<()> {
+        let index = self.index();
+        let mut failed = Ok(());
+        left.routes.retain(|(r, tag, described)| {
+            // An interface made since may have the index, and the route.
+            if crate::prefer::entry(index, r).is_some() {
+                return false;
+            }
+            let given = if sys::KEEPS_ROUTE_MTUS {
+                *r
+            } else {
+                r.without_mtu()
+            };
+            // On Linux the interface's own socket reaches them all, from a
+            // thread in any network namespace.
+            let removed = if cfg!(target_os = "linux") || *described {
+                self.sys.remove_route(&given, *tag)
+            } else {
+                sys::remove_route(index, &given, *tag)
+            };
+            let kept = removed.is_err();
+            if failed.is_ok() {
+                failed = removed;
+            }
+            kept
+        });
+        let _serial = crate::resolver::serial();
+        left.others.retain(|next| {
+            // The program gave that interface another set since, or closed it.
+            if crate::order::of(next.set.0) != next.held {
+                return false;
+            }
+            let given =
+                crate::resolver::kept_back(crate::resolver::give(std::slice::from_ref(&next.set)));
+            let kept = given.is_err();
+            if failed.is_ok() {
+                failed = given;
+            }
+            kept
+        });
+        failed
     }
 }
 
@@ -808,7 +924,7 @@ impl Interface {
             None => device,
         };
         let live = Arc::new(Live::new(name, index));
-        let reserve = reserve(system.as_ref(), &live, &sys);
+        let reserve = reserve(system.as_ref(), &live, &sys, mtus.as_ref());
         let advertised = advertised(system.is_some(), &live, &sys, reserve.as_ref());
         let device = device.with_advertised(Arc::clone(&advertised));
         // What the crate kept under the index for an interface that went
@@ -830,6 +946,7 @@ impl Interface {
             advertised,
             reserve,
             retired: AtomicBool::new(false),
+            left: Mutex::new(Left::default()),
             closed: AtomicBool::new(false),
         };
         // Dropping the device on failure takes the interface, and the
@@ -869,6 +986,9 @@ impl Interface {
         if !anew {
             return Ok(());
         }
+        // A MAC set outside the crate stays until the next `apply`: giving
+        // the described one would restart the adapter once more.
+        held.mac = held.mac.filter(|m| self.mac().is_ok_and(|now| now == *m));
         let routes = crate::prefer::of_interface(self.index());
         let (given, _) = self.change_from(&held, &held, None, &mut Vec::new(), true);
         let given = given.and_then(|()| self.check(&held));
@@ -891,6 +1011,7 @@ impl Interface {
     /// again. Where a step fails, the steps already taken are undone, so
     /// the interface is left as it was.
     pub(crate) fn apply(&self, config: &Config) -> Result<()> {
+        self.open()?;
         config.check()?;
         self.apply_whole(&config.with_networks()?)
     }
@@ -904,7 +1025,12 @@ impl Interface {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.open()?;
         #[cfg(target_os = "linux")]
-        here()?;
+        {
+            here()?;
+            self.sys
+                .check_there()
+                .map_err(|e| Error::system(format!("{}: finding it", self.name()), e))?;
+        }
         let current = self.config();
         self.check_change(&current, config)?;
         // What an earlier run left under a tag this interface takes goes
@@ -933,6 +1059,11 @@ impl Interface {
         let mut undo = self.held_now(&old, config);
         // What was gone before the change is not the change's to undo.
         undo.routes.retain(|r| !lost.contains(r));
+        // Of those gone, the program may have removed some itself.
+        let claimed: Vec<Route> = lost
+            .into_iter()
+            .filter(|r| crate::prefer::entry(self.index(), r).is_some())
+            .collect();
         // A tunnel the system hands an app takes its settings in one piece:
         // an undoing puts back its MTU, addresses and resolvers from before
         // the change whole, whatever the change gave them, and its routes
@@ -944,7 +1075,7 @@ impl Interface {
         let (changed, reached) = self.change(&old, config, None, &mut withdrawn);
         if let Err(e) = changed {
             let e = self.undo(reached, &undo, e, &withdrawn, before);
-            self.still_claimed(&lost, &current);
+            self.still_claimed(&claimed, &current);
             return Err(e);
         }
         *self
@@ -953,7 +1084,7 @@ impl Interface {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = config.clone();
         if let Err(e) = self.check(config) {
             let e = self.undo(reached, &undo, e, &withdrawn, before);
-            self.still_claimed(&lost, &current);
+            self.still_claimed(&claimed, &current);
             *self
                 .config
                 .lock()
@@ -981,11 +1112,16 @@ impl Interface {
         let gone = self.routes_gone(old, new, &state);
         old.addresses
             .retain(|a| state.addresses.contains(a) || !new.addresses.contains(a));
-        old.mtu = old.mtu.filter(|m| *m == state.mtu);
+        old.mtu = old.mtu.filter(|m| *m == state.mtu && !state.mtus_differ);
         if self.kind == Kind::Tap && self.emulator.is_none() {
             old.mac = old.mac.filter(|m| state.mac.is_none_or(|s| s == *m));
         }
-        if old.local_names_off && self.sys.local_names_off().is_ok_and(|off| !off) {
+        // Where the system does not say, they are turned off again. A
+        // description without this has them put back, each that is off.
+        if old.local_names_off
+            && new.local_names_off
+            && !self.sys.local_names_off().is_ok_and(|off| off)
+        {
             old.local_names_off = false;
         }
         if let Some(f) = old.forwarding
@@ -1025,24 +1161,29 @@ impl Interface {
     /// TAP restart on Windows can also clear addresses outside it.
     #[cfg(any(windows, target_os = "macos"))]
     fn check_addresses(&self, current: &Config, config: &Config) -> Result<()> {
-        let added = config
-            .addresses
-            .iter()
-            .filter(|a| !current.addresses.contains(a))
-            .copied();
-        crate::system::check_owner(self.index(), added, UNTAGGED, self.system.is_none())?;
+        // Those the interface has already are passed over there; one that
+        // both descriptions name and the system lost is given again.
+        let asked = config.addresses.iter().copied();
+        crate::system::check_owner(self.index(), asked, UNTAGGED, self.system.is_none())?;
         if self.system.is_none() {
             let restart = cfg!(windows)
                 && self.kind == Kind::Tap
                 && self.emulator.is_none()
                 && config.mac.is_some()
-                && current.mac != config.mac;
+                && (current.mac != config.mac || self.mac().ok() != config.mac);
             // The restart takes even addresses the description keeps
-            // and adds them again, including ones no longer present.
+            // and adds them again, including ones no longer present. So
+            // does a change of how an address has its network's route.
+            let unrouted = self.unrouted(current);
             let taken = current
                 .addresses
                 .iter()
-                .filter(|a| restart || !config.addresses.contains(a))
+                .filter(|a| {
+                    restart
+                        || !config.addresses.contains(a)
+                        || current.routes_network_of(**a) != config.routes_network_of(**a)
+                        || unrouted.contains(a)
+                })
                 .copied();
             crate::system::check_removal(self.index(), taken, restart)?;
         }
@@ -1077,7 +1218,7 @@ impl Interface {
         // Linux drops the interface's IPv6 addresses and routes at
         // once below 1280, even those outside the description.
         #[cfg(target_os = "linux")]
-        if config.mtu != current.mtu && config.mtu.is_some_and(|m| m < 1280) {
+        if config.mtu.is_some_and(|m| m < 1280) {
             self.sys.check_ipv4_only().map_err(|e| {
                 Error::system(format!("{}: lowering the MTU below 1280", self.name()), e)
             })?;
@@ -1191,7 +1332,30 @@ impl Interface {
         }
         let restored = self.advertised.restore(withdrawn);
         self.follow_moves(undo);
-        match undone.and(restored) {
+        // Last, since the steps above need the interface up.
+        let down = if reached.was_down {
+            self.sys
+                .set_up(false)
+                .map_err(|e| Error::system(format!("{}: bringing it down again", self.name()), e))
+        } else {
+            Ok(())
+        };
+        #[cfg(target_os = "linux")]
+        let down = down.and(reached.lookups_before.map_or(Ok(()), |held| {
+            self.sys.put_local_names(&held).map_err(|e| {
+                Error::system(
+                    format!("{}: putting the lookups of local names back", self.name()),
+                    e,
+                )
+            })
+        }));
+        #[cfg(windows)]
+        let down = down.and(reached.mtus_before.map_or(Ok(()), |(v4, v6)| {
+            self.sys
+                .set_mtus(v4, v6)
+                .map_err(|e| Error::system(format!("{}: putting its MTUs back", self.name()), e))
+        }));
+        match undone.and(restored).and(down) {
             Ok(()) => failed,
             Err(e) => failed.and_not_undone(&e),
         }
@@ -1270,17 +1434,21 @@ impl Interface {
         let mut undo = old.clone();
         undo.resolvers = crate::order::of(self.index()).map(|(r, _)| r);
         if let Ok(state) = self.sys.state(tag_of(old)) {
-            // Linux reports the routes of this tag in every table. A
-            // route or address already gone before this change removes
+            // A route or address already gone before this change removes
             // it is not one to put back. Leave unchanged rows for the
             // final check, without trying to remove them on failure.
-            if cfg!(target_os = "linux") {
+            if self.system.is_none() {
+                let held = self.rows(old, &state);
                 undo.routes.retain(|r| {
                     (old.tag == new.tag && new.routes.contains(r))
-                        || state
-                            .routes
-                            .iter()
-                            .any(|h| crate::prefer::exactly(h, h.preference(), r))
+                        || if cfg!(target_os = "linux") {
+                            state
+                                .routes
+                                .iter()
+                                .any(|h| crate::prefer::exactly(h, h.preference(), r))
+                        } else {
+                            !self.lacks(r, &held, state.mtu)
+                        }
                 });
                 undo.addresses
                     .retain(|a| new.addresses.contains(a) || state.addresses.contains(a));
@@ -1499,6 +1667,11 @@ impl Interface {
                 resolvers_before: None,
                 resolvers_taken_back: false,
                 claims_before: Vec::new(),
+                was_down: false,
+                #[cfg(target_os = "linux")]
+                lookups_before: None,
+                #[cfg(windows)]
+                mtus_before: None,
             },
         };
         let result = self.change_steps(old, new, &mut steps, withdrawn);
@@ -1514,7 +1687,8 @@ impl Interface {
     /// another program removed it, or it went as the link was down.
     ///
     /// A route through another interface counts too: of two in one network
-    /// a system may give one alone the route.
+    /// a system may give one alone the route. One in a table of its own
+    /// does not: no packet may look there.
     fn unrouted(&self, config: &Config) -> Vec<Prefix> {
         let brings = |a: &&Prefix| {
             let link_local =
@@ -1534,7 +1708,8 @@ impl Interface {
         left.retain(|a| {
             !routes.iter().any(|r| {
                 r.route.destination() == a.network()
-                    && (r.index == self.index() || r.route.gateway().is_none())
+                    && r.route.gateway().is_none()
+                    && r.route.table().is_none_or(|t| t == MAIN_TABLE)
             })
         });
         left
@@ -1549,6 +1724,10 @@ impl Interface {
         let context = |e: std::io::Error, what: &str| Error::system(format!("{name}: {what}"), e);
         // Before the interface has an address to ask or answer from.
         if new.local_names_off != old.local_names_off {
+            #[cfg(target_os = "linux")]
+            if !steps.undoing {
+                steps.reached.lookups_before = self.sys.local_names().ok();
+            }
             let set = self
                 .sys
                 .set_local_names(!new.local_names_off)
@@ -1618,6 +1797,10 @@ impl Interface {
         if let Some(mtu) = new.mtu
             && old.mtu != Some(mtu)
         {
+            #[cfg(windows)]
+            if !steps.undoing && !restarted {
+                steps.reached.mtus_before = self.sys.mtus().ok();
+            }
             let set = self
                 .sys
                 .set_mtu(mtu)
@@ -1652,11 +1835,7 @@ impl Interface {
             steps.reached.config.router_advertisements = new.router_advertisements;
             steps.take(set)?;
         }
-        steps.take(
-            self.sys
-                .set_up(true)
-                .map_err(|e| context(e, "bringing it up")),
-        )?;
+        self.bring_up(tag, steps)?;
         self.change_routes(old, new, &given, steps)?;
         if let Some(f) = new.forwarding
             && new.forwarding != old.forwarding
@@ -1692,20 +1871,48 @@ impl Interface {
                 .map_err(|e| context(e, "applying the settings")),
         )?;
         if restarted {
-            for (r, t) in &beside {
-                // A tighter advertisement policy may have withdrawn a
-                // route since the restart. Only replay surviving claims.
-                if crate::prefer::entry(self.index(), r) != Some((*r, *t)) {
-                    continue;
-                }
-                steps.take(
-                    self.sys
-                        .add_route(&given(r), *t)
-                        .map_err(|e| context(e, &format!("adding the route {r} again"))),
-                )?;
-            }
+            self.replay(&beside, &given, steps)?;
         }
         steps.take(self.hold(new))
+    }
+
+    /// Brings the interface up: a step of [`Interface::change`], whose routes
+    /// carry the tag `tag`. An undoing leaves an interface the change did not
+    /// reach as it is, and takes one the change brought up down again at its
+    /// end.
+    fn bring_up(&self, tag: u8, steps: &mut Steps) -> Result<()> {
+        if steps.undoing {
+            return Ok(());
+        }
+        steps.reached.was_down =
+            self.system.is_none() && !cfg!(windows) && self.sys.state(tag).is_ok_and(|s| !s.up);
+        steps.take(
+            self.sys
+                .set_up(true)
+                .map_err(|e| Error::system(format!("{}: bringing it up", self.name()), e)),
+        )
+    }
+
+    /// Adds again `beside`, the routes the program holds beside the
+    /// description, each with its tag, after a restart for a MAC: a step of
+    /// [`Interface::change`].
+    fn replay(
+        &self,
+        beside: &[(Route, u8)],
+        given: &dyn Fn(&Route) -> Route,
+        steps: &mut Steps,
+    ) -> Result<()> {
+        for (r, t) in beside {
+            // A tighter advertisement policy may have withdrawn a route
+            // since the restart. Only replay surviving claims.
+            if crate::prefer::entry(self.index(), r) != Some((*r, *t)) {
+                continue;
+            }
+            steps.take(self.sys.add_route(&given(r), *t).map_err(|e| {
+                Error::system(format!("{}: adding the route {r} again", self.name()), e)
+            }))?;
+        }
+        Ok(())
     }
 
     /// Returns `old` without the routes the system dropped that `new` keeps,
@@ -1969,7 +2176,9 @@ impl Interface {
             e.set(mac, &own, &emulated_routes(self.index()));
         }
         if let Some(m) = &self.mtus {
-            m.set(&new.addresses, &new.routes);
+            // An address whose network's route is among the description's
+            // brings none of its own.
+            m.set(&new.bringing(), &new.routes);
         }
         Ok(())
     }
@@ -2071,6 +2280,9 @@ impl Interface {
         }
         if !state.up {
             return differs("has the interface down".to_string());
+        }
+        if config.mtu.is_some() && state.mtus_differ {
+            return differs("has another MTU for IPv6 than for IPv4".to_string());
         }
         if let Some(mtu) = config.mtu
             && state.mtu != mtu
@@ -2306,6 +2518,15 @@ struct Reached {
     /// description, each with its tag and the route with the MTU the crate
     /// held it to beside, that the change took into it.
     claims_before: Vec<(Route, u8, Option<Route>)>,
+    /// Whether the interface was down before the change brought it up.
+    was_down: bool,
+    /// How the interface looked local names up before the change set that.
+    #[cfg(target_os = "linux")]
+    lookups_before: Option<sys::LookupsHeld>,
+    /// The MTU of each version before the change set it, `None` for a
+    /// version the interface has not.
+    #[cfg(windows)]
+    mtus_before: Option<(Option<u32>, Option<u32>)>,
 }
 
 /// What an undoing puts back beyond the description: the program's set of
@@ -2458,6 +2679,59 @@ mod tests {
         sys::cleanup(first.get()).unwrap();
         assert!(held(i).1.contains(&a));
         system::remove_address(i, a, next).unwrap();
+        // One the description has, gone since, waits for the record too.
+        tun.apply(&described).unwrap();
+        sys::remove_address_of(i, a, UNTAGGED).unwrap();
+        sys::add_address_of(i, a, first.get()).unwrap();
+        sys::remove_address_of(i, a, UNTAGGED).unwrap();
+        crate::state::lock().addresses.retain(|(_, x, _)| *x != a);
+        let e = tun.apply(&described).unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::Refused, "{e}");
+        assert!(!held(i).1.contains(&a));
+        sys::cleanup(first.get()).unwrap();
+        tun.apply(&described).unwrap();
+        assert!(held(i).1.contains(&a));
+    }
+
+    /// Undoing a change gives back neither an address nor a route that was
+    /// gone before it, and leaves a link that was down so.
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+    #[test]
+    #[ignore = "changes the machine: run in a virtual machine"]
+    fn a_failed_change_gives_back_nothing_that_was_gone() {
+        let _serial = crate::state::serial();
+        if std::env::var_os("NETHERTUN_ROOT").is_none() {
+            return;
+        }
+        let name = if cfg!(target_os = "macos") {
+            "utun"
+        } else {
+            "nt-gone9"
+        };
+        let bare = Config::new(name).with_address("100.93.9.5/24".parse().unwrap());
+        let a = "100.93.8.5/32".parse().unwrap();
+        let r = Route::new("100.94.0.0/16".parse().unwrap());
+        let config = bare.clone().with_address(a).with_route(r);
+        let (tun, _device) = Interface::create(&config, Kind::Tun).unwrap();
+        let i = tun.index();
+        let sys = Arc::clone(&tun.sys);
+        sys.remove_route(&r, UNTAGGED).unwrap();
+        sys.remove_address(a).unwrap();
+        let before = held(i);
+        let next = bare
+            .clone()
+            .with_route(Route::new("100.95.0.0/16".parse().unwrap()));
+        FAIL_AT.set(Some(Step::AddRoute));
+        tun.apply(&next).unwrap_err();
+        assert_eq!(held(i), before);
+        if !cfg!(windows) {
+            sys.set_up(false).unwrap();
+            FAIL_AT.set(Some(Step::AddRoute));
+            tun.apply(&next).unwrap_err();
+            assert!(!sys.state(UNTAGGED).unwrap().up);
+        }
+        tun.apply(&next).unwrap();
+        assert!(sys.state(UNTAGGED).unwrap().up);
     }
 
     #[cfg(any(windows, target_os = "macos"))]
@@ -2847,8 +3121,8 @@ mod tests {
         let sys = Arc::new(sys::Interface::open("lo0", index, Kind::Tun, Some(&system)).unwrap());
         let live = Arc::new(Live::new("lo0".to_string(), index));
         let advertised = advertised(true, &live, &sys, None);
-        let reserve = reserve(Some(&system), &live, &sys);
         let mtus = Arc::new(Mtus::holding_reserve());
+        let reserve = reserve(Some(&system), &live, &sys, Some(&mtus));
         crate::state::made(&live, Some(&mtus), reserve.as_ref(), None);
         Interface {
             sys,
@@ -2862,6 +3136,7 @@ mod tests {
             advertised,
             reserve,
             retired: AtomicBool::new(false),
+            left: Mutex::new(Left::default()),
             closed: AtomicBool::new(false),
         }
     }

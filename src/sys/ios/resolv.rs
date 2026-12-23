@@ -75,17 +75,50 @@ fn given() -> io::Result<(usize, Vec<IpAddr>)> {
     let n = unsafe { res_9_getservers(state.as_mut_ptr(), list.as_mut_ptr(), count) };
     // SAFETY: frees what `res_ninit` allocated for the state, once.
     unsafe { res_9_ndestroy(state.as_mut_ptr()) };
-    let n = usize::try_from(n).unwrap_or(0).min(crate::MAX_SERVERS);
     let bytes: Vec<u8> = list.iter().flat_map(|w| w.to_ne_bytes()).collect();
-    Ok((
-        n,
-        bytes.chunks(ADDRESS).take(n).filter_map(address).collect(),
-    ))
+    read(&bytes, n)
+}
+
+/// Reads the `n` addresses the library says it wrote into `list`.
+///
+/// # Errors
+///
+/// Fails where `list` holds not as many, or one of them cannot be read.
+fn read(list: &[u8], n: c_int) -> io::Result<(usize, Vec<IpAddr>)> {
+    let bad = |what: &str| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("the resolver library {what}"),
+        )
+    };
+    let n = usize::try_from(n)
+        .ok()
+        .filter(|n| *n <= list.len() / ADDRESS)
+        .ok_or_else(|| bad("gave a count of servers it cannot have"))?;
+    let servers = list
+        .chunks(ADDRESS)
+        .take(n)
+        .map(|a| address(a).ok_or_else(|| bad("gave a server that cannot be read")))
+        .collect::<io::Result<_>>()?;
+    Ok((n, servers))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_server_that_cannot_be_read_is_told() {
+        let mut list = vec![0u8; 2 * ADDRESS];
+        list[..8].copy_from_slice(&[16, AF_INET, 0, 53, 10, 7, 0, 53]);
+        assert_eq!(read(&list, 1).unwrap().1.len(), 1);
+        assert_eq!(read(&list, 0).unwrap().1.len(), 0);
+        // The second slot holds nothing, there is no third, and no count is
+        // negative.
+        for n in [2, 3, -1, c_int::MAX] {
+            assert!(read(&list, n).is_err(), "{n}");
+        }
+    }
 
     #[test]
     fn the_librarys_addresses_are_read() {

@@ -298,13 +298,19 @@ impl Interface {
 
     /// Ends the tunnel's changes and clears the settings it gave its
     /// provider, as the interface goes.
-    pub(crate) fn close(&self) {
-        self.0.close();
+    pub(crate) fn close(&self) -> io::Result<()> {
+        self.0.close()
     }
 
     /// Nothing is left to take back: [`Interface::close`] took it.
-    #[expect(clippy::unused_self, reason = "the same signature as macOS")]
-    pub(crate) fn let_go(&self) {}
+    #[expect(
+        clippy::unused_self,
+        clippy::unnecessary_wraps,
+        reason = "the same signature as macOS"
+    )]
+    pub(crate) fn let_go(&self) -> io::Result<()> {
+        Ok(())
+    }
 
     pub(crate) fn set_mtu(&self, mtu: u32) -> io::Result<()> {
         self.0.set_mtu(mtu)

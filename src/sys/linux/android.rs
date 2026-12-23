@@ -1319,6 +1319,7 @@ impl Tunnel {
             mac: None,
             addresses: s.addresses,
             routes: s.routes,
+            mtus_differ: false,
             moved,
         })
     }

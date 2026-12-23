@@ -95,7 +95,8 @@ const ERROR_FILE_NOT_FOUND: i32 = 2;
 /// `ERROR_INVALID_DATA` and `ERROR_MORE_DATA`, a value of another type or
 /// past its bound, and `ERROR_KEY_DELETED`, a rule that another program
 /// removed after it was opened.
-const NOT_OURS: [i32; 3] = [13, 234, 1018];
+const NOT_OURS: [i32; 3] = [13, 234, ERROR_KEY_DELETED];
+const ERROR_KEY_DELETED: i32 = 1018;
 /// The version of a rule, and the bit of its options that says it names
 /// servers, as `Add-DnsClientNrptRule` writes them.
 const VERSION: u32 = 2;
@@ -386,17 +387,33 @@ fn texts(data: &[u8]) -> Vec<String> {
 
 impl Rule {
     /// Reads the rule under `key`, or `None` where it is no rule that names
-    /// servers, or cannot be read.
-    fn read(key: &Key) -> Option<Rule> {
-        let value = |name, kind| -> Option<Vec<u8>> {
-            let (k, data) = key.value(name, MAX_VALUE).ok()??;
-            (k == kind).then_some(data)
+    /// servers, or went meanwhile.
+    ///
+    /// # Errors
+    ///
+    /// Fails where a value of it is there and cannot be read.
+    fn read(key: &Key) -> io::Result<Option<Rule>> {
+        let value = |name, kind| -> io::Result<Option<Vec<u8>>> {
+            match key.value(name, MAX_VALUE) {
+                Ok(Some((k, data))) if k == kind => Ok(Some(data)),
+                Ok(Some(_)) => Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("the {name} of a resolver rule is of another type"),
+                )),
+                Ok(None) | Err(ERROR_KEY_DELETED) => Ok(None),
+                Err(code) => Err(io::Error::from_raw_os_error(code)),
+            }
         };
-        Rule::of(
-            &value("ConfigOptions", REG_DWORD)?,
-            &value("Name", REG_MULTI_SZ)?,
-            &value("GenericDNSServers", REG_SZ)?,
-        )
+        let Some(options) = value("ConfigOptions", REG_DWORD)? else {
+            return Ok(None);
+        };
+        let Some(names) = value("Name", REG_MULTI_SZ)? else {
+            return Ok(None);
+        };
+        let Some(servers) = value("GenericDNSServers", REG_SZ)? else {
+            return Ok(None);
+        };
+        Ok(Rule::of(&options, &names, &servers))
     }
 
     /// Reads a rule from the bytes of its options, names and servers.
@@ -466,7 +483,10 @@ pub(crate) fn check_policy() -> io::Result<()> {
 /// fails before that, the system holds what it held.
 pub(crate) fn set(comment: &str, resolvers: Option<&Resolvers>) -> io::Result<()> {
     change(&own(comment)?, resolvers.map(|r| (comment, r)))?;
-    let held: Vec<Option<Rule>> = own(comment)?.iter().map(|(_, k)| Rule::read(k)).collect();
+    let held = own(comment)?
+        .iter()
+        .map(|(_, k)| Rule::read(k))
+        .collect::<io::Result<Vec<_>>>()?;
     read_back(&held, resolvers)
 }
 
@@ -552,19 +572,27 @@ fn names(table: &Key) -> io::Result<Vec<String>> {
     })
 }
 
-/// Returns the name servers the system asks: each adapter's, and the
-/// local rules of the table, which belong to no interface, where they have
-/// effect: not where Group Policy has the table. A rule that cannot be read
-/// is left out.
+/// Returns the name servers the system asks: each adapter's, and those of
+/// the table's rules, which belong to no interface: Group Policy's where it
+/// has the table, and otherwise the local ones.
+///
+/// # Errors
+///
+/// Fails where a rule cannot be read.
 pub(crate) fn system() -> io::Result<Vec<SystemResolvers>> {
     let mut out = super::iphlp::name_servers()?;
-    if !policy_rules()
-        && let Some(table) = Key::open_or_none(HKEY_LOCAL_MACHINE as Handle, RULES)
-            .map_err(io::Error::from_raw_os_error)?
-    {
+    let open = |path| {
+        Key::open_or_none(HKEY_LOCAL_MACHINE as Handle, path).map_err(io::Error::from_raw_os_error)
+    };
+    let table = match open(POLICY_RULES)? {
+        None => open(RULES)?,
+        policy => policy,
+    };
+    if let Some(table) = table {
         for name in names(&table)? {
             // A rule that went meanwhile, or that names no server, is none.
-            if let Some(rule) = Key::open(table.0, &name).and_then(|k| Rule::read(&k)) {
+            let rule = Key::open_or_none(table.0, &name).map_err(io::Error::from_raw_os_error)?;
+            if let Some(rule) = rule.map(|k| Rule::read(&k)).transpose()?.flatten() {
                 out.extend(listed(&rule)?);
             }
         }

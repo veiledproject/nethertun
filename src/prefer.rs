@@ -226,6 +226,17 @@ fn find(index: u32, route: &Route) -> Option<Added> {
 /// the preference the crate set for it, where the system shows none.
 pub(crate) fn held(index: u32, route: Route) -> Route {
     let tunnels = crate::state::mtus(index).is_some_and(|m| m.is_tunnels());
+    // A route a tunnel took from an advertisement goes into its settings
+    // alone, which hold no preference, and on Android no gateway.
+    if tunnels
+        && find(index, &route).is_none()
+        && let Some(taken) = crate::advert::routes_of(index).into_iter().find(|t| {
+            t.destination() == route.destination()
+                && (route.gateway().is_none() || route.gateway() == t.gateway())
+        })
+    {
+        return taken.held_mtu(route.mtu());
+    }
     held_in(index, route, tunnels)
 }
 

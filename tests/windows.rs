@@ -1862,3 +1862,129 @@ fn changing_a_mac_and_a_route_together_retires_the_old_mtu() {
     .unwrap();
     assert_eq!(held(), Some(1300));
 }
+
+/// Windows keeps an MTU for each version, and `apply` looks at both.
+#[test]
+#[ignore = "needs an administrator, and wintun.dll beside the test"]
+fn the_mtu_of_each_version_is_put_right_and_back() {
+    use nethertun::Route;
+    if !as_admin() {
+        return;
+    }
+    let config = Config::new("nt-mtu9")
+        .with_mtu(1400)
+        .with_address("10.87.0.5/24".parse().unwrap())
+        .with_address("fd00:87::5/64".parse().unwrap());
+    let tun = Tun::create(&config).unwrap();
+    let mtu = |family: &str| {
+        outside_says(&format!(
+            "(Get-NetIPInterface -InterfaceIndex {} -AddressFamily {family}).NlMtu",
+            tun.index()
+        ))
+        .trim()
+        .to_string()
+    };
+    let set = |family: &str, to: u32| {
+        outside(&format!(
+            "Set-NetIPInterface -InterfaceIndex {} -AddressFamily {family} -NlMtuBytes {to}",
+            tun.index()
+        ));
+    };
+    set("IPv6", 1300);
+    tun.apply(&config).unwrap();
+    assert_eq!((mtu("IPv4"), mtu("IPv6")), ("1400".into(), "1400".into()));
+    // A change that fails leaves each version the MTU it had.
+    set("IPv4", 1350);
+    let to = "10.88.0.0/16";
+    outside(&format!(
+        "New-NetRoute -DestinationPrefix {to} -InterfaceIndex {} -NextHop 10.87.0.1 -RouteMetric 7 -PolicyStore ActiveStore | Out-Null",
+        tun.index()
+    ));
+    let refused = Route::new(to.parse().unwrap())
+        .with_gateway("10.87.0.1".parse().unwrap())
+        .reserve();
+    tun.apply(&config.clone().with_route(refused)).unwrap_err();
+    assert_eq!((mtu("IPv4"), mtu("IPv6")), ("1350".into(), "1400".into()));
+}
+
+/// A direct route another program made stays when the description gives its
+/// network a preference.
+#[test]
+#[ignore = "needs an administrator, and wintun.dll beside the test"]
+fn anothers_direct_route_stays_under_an_address_of_its_network() {
+    use nethertun::Preference;
+    if !as_admin() {
+        return;
+    }
+    let tun = Tun::create(&Config::new("nt-net9")).unwrap();
+    outside(&format!(
+        "New-NetRoute -DestinationPrefix 10.89.0.0/24 -InterfaceIndex {} -NextHop 0.0.0.0 -RouteMetric 7 -PolicyStore ActiveStore | Out-Null",
+        tun.index()
+    ));
+    let before = route_to(tun.index(), "10.89.0.0/24").expect("the route was not made");
+    let config = tun
+        .config()
+        .with_address("10.89.0.5/24".parse().unwrap())
+        .with_network_preference(Preference::Reserve);
+    let _ = tun.apply(&config);
+    let after = route_to(tun.index(), "10.89.0.0/24").expect("the route went");
+    assert_eq!(after.metric, before.metric);
+}
+
+/// What a tag's next run puts back of forwarding is what its last changed,
+/// and nothing another program set since.
+#[test]
+#[ignore = "needs an administrator, and wintun.dll beside the test"]
+fn forwarding_is_put_back_for_the_versions_changed() {
+    use nethertun::{Forwarding, Tag, system};
+    const NAME: &str = "forwarding_is_put_back_for_the_versions_changed";
+    if !as_admin() {
+        return;
+    }
+    let tag = Tag::new(224).unwrap();
+    let on = Forwarding::new(true, false);
+    if std::env::var_os("NETHERTUN_CASE").is_some() {
+        system::set_forwarding(on, Some(tag)).unwrap();
+        std::process::exit(0);
+    }
+    let before = system::forwarding().unwrap();
+    if before.ipv4 || before.ipv6 {
+        eprintln!("not run: the machine forwards already");
+        return;
+    }
+    let tun = Tun::create(
+        &Config::new("nt-fwd9")
+            .with_address("10.90.0.5/24".parse().unwrap())
+            .with_address("fd00:90::5/64".parse().unwrap()),
+    )
+    .unwrap();
+    let forwards = |family: &str| {
+        outside_says(&format!(
+            "(Get-NetIPInterface -InterfaceIndex {} -AddressFamily {family}).Forwarding",
+            tun.index()
+        ))
+        .trim()
+        .to_string()
+    };
+    supervised(NAME, "forwards", STUCK);
+    let text = ledger_of(224);
+    assert!(text.contains(" 0 -"), "{text}");
+    assert_eq!(forwards("IPv4"), "Enabled");
+    outside(&format!(
+        "Set-NetIPInterface -InterfaceIndex {} -AddressFamily IPv6 -Forwarding Enabled",
+        tun.index()
+    ));
+    tag.clean_up().unwrap();
+    assert_eq!(
+        (forwards("IPv4"), forwards("IPv6")),
+        ("Disabled".into(), "Enabled".into())
+    );
+    outside(&format!(
+        "Set-NetIPInterface -InterfaceIndex {} -AddressFamily IPv6 -Forwarding Disabled",
+        tun.index()
+    ));
+    // Set back by the tag itself, nothing is left to put back.
+    system::set_forwarding(on, Some(tag)).unwrap();
+    system::set_forwarding(before, Some(tag)).unwrap();
+    assert!(!ledger_of(224).contains("forwarding"));
+}

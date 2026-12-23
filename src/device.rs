@@ -251,12 +251,19 @@ impl Device {
     /// included, before the interface goes.
     pub(crate) fn closing(&self) {
         self.closed.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.forget_waits();
+    }
+
+    /// Ends every wait of an async task on the device, and wakes the tasks.
+    fn forget_waits(&self) {
         self.wake();
         crate::notify::forget(self.id);
+        #[cfg(windows)]
+        self.inner.forget_waits();
     }
 
     /// Returns whether the program closed the interface.
-    fn is_closed(&self) -> bool {
+    pub(crate) fn is_closed(&self) -> bool {
         self.closed.load(std::sync::atomic::Ordering::SeqCst)
     }
 
@@ -567,7 +574,7 @@ impl Device {
     /// emulator made, and wakes the task that waits for one.
     fn wake(&self) {
         if let Some(w) = self.signal() {
-            w.wake();
+            crate::notify::wake(w);
         }
     }
 
@@ -882,13 +889,13 @@ impl Device {
     /// [`ErrorKind::InvalidInput`] for an empty `buf`, before anything is
     /// read.
     pub fn read(&self, buf: &mut [u8]) -> Result<usize> {
+        if self.is_closed() {
+            return Err(stopped());
+        }
         // Some systems take a whole packet for a read of nothing, and others
         // none.
         if buf.is_empty() {
             return Err(Error::new(ErrorKind::InvalidInput, "an empty buffer"));
-        }
-        if self.is_closed() {
-            return Err(stopped());
         }
         let read = self.read_open(buf);
         self.unless_closed(read)
@@ -947,6 +954,9 @@ impl Device {
     /// The relay takes the same steps as a public write, but never loops
     /// waiting for room. It must return to the check for a stop.
     pub(crate) fn write_packet(&self, packet: &[u8], relay: bool) -> Result<()> {
+        if self.is_closed() {
+            return Err(stopped());
+        }
         if packet.is_empty() {
             return Err(Error::new(ErrorKind::InvalidInput, "an empty packet"));
         }
@@ -970,9 +980,6 @@ impl Device {
                 return Err(Error::new(ErrorKind::InvalidInput, "not an Ethernet frame"));
             }
             _ => {}
-        }
-        if self.is_closed() {
-            return Err(stopped());
         }
         let written = self.write_open(packet, relay);
         self.unless_closed(written)
@@ -1097,16 +1104,11 @@ impl Device {
     /// Fails where the wait fails, and where the device fails while this
     /// reads a packet the crate handles itself.
     pub fn readable(&self, timeout: Duration) -> Result<bool> {
-        let looked = if self.is_closed() {
-            Ok(Look::Ready)
-        } else {
-            self.look(timeout)
-        };
-        // The read says that the interface is closed, at once.
         if self.is_closed() {
-            return Ok(true);
+            return Err(stopped());
         }
-        Ok(looked? == Look::Ready)
+        let looked = self.look(timeout);
+        self.unless_closed(looked).map(|l| l == Look::Ready)
     }
 
     /// Returns [`Poll::Ready`](std::task::Poll::Ready) where the next
@@ -1158,11 +1160,10 @@ impl Device {
         } else {
             self.poll_open(cx)
         };
-        // The read says that the interface is closed, at once.
         if self.is_closed() {
             // What was waited for since the interface closed is let go of.
-            crate::notify::forget(self.id);
-            return std::task::Poll::Ready(Ok(()));
+            self.forget_waits();
+            return std::task::Poll::Ready(Err(stopped()));
         }
         polled
     }

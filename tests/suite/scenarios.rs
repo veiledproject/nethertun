@@ -1973,7 +1973,7 @@ fn route_option(prefix: &str, bits: u8, lifetime: u32) -> Vec<u8> {
 }
 
 /// Waits until `held` says the system holds what it asks, or says no more.
-fn settles(held: impl Fn() -> bool) -> bool {
+fn settles(mut held: impl FnMut() -> bool) -> bool {
     let end = Instant::now() + WAIT;
     while Instant::now() < end {
         if held() {
@@ -2446,6 +2446,34 @@ pub(crate) fn advertised_routes_wait_behind_the_systems() {
         assert!(
             settles(|| holds(tun.index(), net)),
             "a change took the route"
+        );
+        // Its row tells the preference it was taken with, which changes.
+        let told = || {
+            route::list()
+                .unwrap()
+                .into_iter()
+                .find(|r| {
+                    r.index == tun.index()
+                        && !r.route.is_scoped()
+                        && r.route.destination() == net.parse().unwrap()
+                })
+                .and_then(|r| r.route.preference())
+        };
+        assert_eq!(told(), Some(Preference::Reserve));
+        let first = mine
+            .clone()
+            .with_advertised_preference(Preference::Preferred);
+        tun.apply(&first).unwrap();
+        assert!(
+            settles(|| told() == Some(Preference::Preferred)),
+            "{:?}",
+            told()
+        );
+        tun.apply(&mine).unwrap();
+        assert!(
+            settles(|| told() == Some(Preference::Reserve)),
+            "{:?}",
+            told()
         );
         advertise(&tun, 0);
         assert!(settles(|| !holds(tun.index(), net)), "the route stayed");

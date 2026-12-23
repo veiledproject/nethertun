@@ -88,7 +88,7 @@ const ALREADY: u32 = 5010;
 /// `ERROR_NOT_FOUND`: a route or address that is gone.
 const NOT_FOUND: u32 = 1168;
 /// `MIB_IPPROTO_NETMGMT`: a route an administrator or program added.
-const PROTO_NETMGMT: u32 = 3;
+pub(crate) const PROTO_NETMGMT: u32 = 3;
 /// `IpDadStatePreferred`: the state asked for a new address. Since Windows
 /// 10 the system then takes it as optimistic: usable at once while the
 /// check for a duplicate goes on beside it, which may still find one.
@@ -300,11 +300,23 @@ fn interface_row(luid: u64, family: u16) -> io::Result<Row<INTERFACE_ROW>> {
     Ok(row)
 }
 
-/// Sets the MTU of interface `luid`, for IPv4 and for IPv6, or for neither.
-pub(crate) fn set_mtu(luid: u64, mtu: u32) -> io::Result<()> {
-    set_rows(luid, false, &[MTU], None, &|_, row| {
-        row.put(INTERFACE_MTU, &mtu.to_le_bytes());
+/// Sets the MTU of interface `luid` for each version given one, or for
+/// neither.
+pub(crate) fn set_mtus(luid: u64, ipv4: Option<u32>, ipv6: Option<u32>) -> io::Result<()> {
+    set_rows(luid, false, &[MTU], None, &|family, row| {
+        if let Some(mtu) = if family == AF_INET { ipv4 } else { ipv6 } {
+            row.put(INTERFACE_MTU, &mtu.to_le_bytes());
+        }
     })
+}
+
+/// Returns the MTU of interface `luid` for IPv4 and for IPv6, `None` for a
+/// version it has not.
+pub(crate) fn mtus(luid: u64) -> io::Result<(Option<u32>, Option<u32>)> {
+    let of = |family| -> io::Result<Option<u32>> {
+        Ok(row_if_any(luid, family)?.map(|r| r.u32_at(INTERFACE_MTU)))
+    };
+    Ok((of(AF_INET)?, of(AF_INET6)?))
 }
 
 /// A field of `MIB_IPINTERFACE_ROW`, by its offset and length.
@@ -823,6 +835,8 @@ const NO_ADAPTERS: [u32; 2] = [232, 1228];
 const MAX_ADAPTERS_SIZE: usize = 16 << 20;
 const MAX_ADAPTERS: usize = 4096;
 const MAX_ADAPTER_SERVERS: usize = 64;
+/// The size of `SOCKADDR_STORAGE`, which holds an address of any kind.
+const MAX_SOCKADDR: usize = 128;
 /// The offsets of the fields of `IP_ADAPTER_ADDRESSES_LH` the crate reads,
 /// between which lie pointers of the program's width.
 const POINTER: usize = size_of::<usize>();
@@ -907,7 +921,8 @@ fn adapters(list: &[u8], base: usize) -> io::Result<Vec<crate::resolver::SystemR
         let address = pointer(entry, DNS_SOCKADDR)?;
         number(entry, DNS_SOCKADDR_LEN)
             .and_then(|len| usize::try_from(len).ok())
-            .and_then(|len| read_sockaddr(at(address?, 0, len.min(28))?))
+            .filter(|len| *len <= MAX_SOCKADDR)
+            .and_then(|len| read_sockaddr(at(address?, 0, len)?))
             .ok_or_else(|| bad("names a server that cannot be read"))
     };
     let mut out = Vec::new();
@@ -933,9 +948,10 @@ fn adapters(list: &[u8], base: usize) -> io::Result<Vec<crate::resolver::SystemR
             .into_iter()
             .filter_map(|f| number(a, f))
             .find(|i| *i != 0);
-        let (Some(index), false) = (index, servers.is_empty()) else {
+        if servers.is_empty() {
             continue;
-        };
+        }
+        let index = index.ok_or_else(|| bad("names servers of no interface"))?;
         let alias: Vec<u16> = pointer(a, ADAPTER_ALIAS)?
             .into_iter()
             .flat_map(|p| (0..256).map_while(move |i| at(p, 2 * i, 2)))
@@ -1296,7 +1312,7 @@ mod tests {
         // The second version's write fails, after the first took it, and
         // the first gets back what it had.
         FAIL_WRITE.set(Some(1));
-        set_mtu(luid, 1300).unwrap_err();
+        set_mtus(luid, Some(1300), Some(1300)).unwrap_err();
         assert_eq!(both(MTU), mtu);
         FAIL_WRITE.set(Some(1));
         set_forwarding(luid, fwd.0 != Some(true), fwd.1 != Some(true), false).unwrap_err();

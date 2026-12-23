@@ -201,8 +201,7 @@ impl Made {
     /// system could not say of is not, and a later call asks again.
     fn destroy(&mut self) -> bool {
         if !self.told {
-            self.told = true;
-            let _ = run(IFCONFIG, &[&self.name, "destroy"]);
+            self.told = run(IFCONFIG, &[&self.name, "destroy"]).is_ok();
         }
         gone(&self.name)
     }

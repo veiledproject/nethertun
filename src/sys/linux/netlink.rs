@@ -545,7 +545,8 @@ fn in_use(made: &[Made], routes: &[Dumped1], index: u32, ipv6: bool, tables: &[u
 }
 
 /// Returns whether `held`, a rule of the system's, is `rule`, one of the
-/// crate's shared rules as the crate adds it.
+/// crate's shared rules as the crate adds it. One that takes fewer packets,
+/// such as those of some users alone, is another.
 #[cfg(target_os = "linux")]
 fn holds_rule(held: &[u8], rule: &[u8]) -> bool {
     // The family, the action and the flags: the rest of the header says
@@ -554,12 +555,19 @@ fn holds_rule(held: &[u8], rule: &[u8]) -> bool {
         held.get(at.clone())
             .is_some_and(|h| Some(h) == rule.get(at))
     };
-    let attrs = attributes(held, 12);
-    same(0..1)
+    let (attrs, asked) = (attributes(held, 12), attributes(rule, 12));
+    // What the kernel says of every rule, where none was asked for.
+    let unset = |kind: u16, value: &[u8]| {
+        kind == FRA_SUPPRESS_PREFIXLEN && u32_at(value, 0) == Some(u32::MAX)
+    };
+    same(0..4)
         && same(7..12)
-        && attributes(rule, 12)
+        && asked
             .iter()
             .all(|(kind, value)| find(&attrs, *kind) == Some(*value))
+        && attrs
+            .iter()
+            .all(|(kind, value)| find(&asked, *kind).is_some() || unset(*kind, value))
 }
 
 /// Returns whether `routes`, the system's, hold `placed` through interface
@@ -2024,10 +2032,20 @@ impl Netlink {
         if needed.is_empty() {
             return Ok(Vec::new());
         }
+        // Whether `table` holds a route this process did not add. Each
+        // process puts back the rules of its own routes' tables: a rule for
+        // another's would bring into use what may be no route of the
+        // crate's.
+        let others = |ipv6: bool, table: u32| {
+            held.iter()
+                .filter(|((t, p), _)| *t == table && p.address().is_ipv6() == ipv6)
+                .flat_map(|(_, rows)| rows.iter())
+                .any(|r| !made.iter().any(|m| is_made(r, m)))
+        };
         let names = self.names()?;
         let mut bodies: Vec<Vec<u8>> = Vec::new();
         for (ipv6, index, table, len) in needed {
-            let rules = if is_scoped(table, index) {
+            let rules: Vec<Vec<u8>> = if is_scoped(table, index) {
                 // An interface gone meanwhile took its routes with it.
                 names
                     .get(&index)
@@ -2035,7 +2053,12 @@ impl Netlink {
                     .into_iter()
                     .collect()
             } else {
-                preferred_rule_bodies(ipv6, len).to_vec()
+                let [first, preferred, plain] = preferred_rule_bodies(ipv6, len);
+                let beside = |t: u32| t == table || !others(ipv6, t);
+                let mut rules = vec![first];
+                rules.extend(beside(preferred_table(len)).then_some(preferred));
+                rules.extend(beside(plain_table(len)).then_some(plain));
+                rules
             };
             for b in rules {
                 if !bodies.contains(&b) {
@@ -2424,17 +2447,19 @@ impl Netlink {
             .collect())
     }
 
-    /// Returns whether interface `index` is a TUN or TAP device named
-    /// `name`: the one the crate made, and not another the system gave the
-    /// index or the name since.
+    /// Returns whether interface `index` is a TUN or TAP device, named
+    /// `name` where that is given: the one the crate made, and not another
+    /// the system gave the index or the name since.
     #[cfg(target_os = "linux")]
-    pub(crate) fn is_tun(&mut self, index: u32, name: &str) -> io::Result<bool> {
+    pub(crate) fn is_tun(&mut self, index: u32, name: Option<&str>) -> io::Result<bool> {
         let text = |v: &[u8]| v.split(|c| *c == 0).next().unwrap_or_default().to_vec();
         Ok(self.dump(RTM_GETLINK, &[0; 16])?.iter().any(|(kind, b)| {
             let attrs = attributes(b, 16);
             *kind == RTM_NEWLINK
                 && u32_at(b, 4) == Some(index)
-                && find(&attrs, IFLA_IFNAME).is_some_and(|n| text(n) == name.as_bytes())
+                && name.is_none_or(|name| {
+                    find(&attrs, IFLA_IFNAME).is_some_and(|n| text(n) == name.as_bytes())
+                })
                 && find(&attrs, IFLA_LINKINFO).is_some_and(|info| {
                     find(&attributes(info, 0), IFLA_INFO_KIND).is_some_and(|k| text(k) == b"tun")
                 })
@@ -3364,9 +3389,18 @@ mod tests {
     fn a_shared_rule_is_known_among_the_systems() {
         let rules = preferred_rule_bodies(false, 16);
         for (i, held) in rules.iter().enumerate() {
-            // The kernel adds attributes of its own to a dumped rule.
+            // The kernel says of every dumped rule what it suppresses.
             let mut dumped = held.clone();
-            attr(&mut dumped, 200, &[0; 4]);
+            if i > 0 {
+                attr(&mut dumped, FRA_SUPPRESS_PREFIXLEN, &u32::MAX.to_ne_bytes());
+            }
+            // One for some users alone, or for one source, is another rule.
+            let mut narrower = dumped.clone();
+            attr(&mut narrower, FRA_UID_RANGE, &[0; 8]);
+            assert!(!holds_rule(&narrower, held));
+            let mut narrower = dumped.clone();
+            narrower[2] = 24;
+            assert!(!holds_rule(&narrower, held));
             for (j, rule) in rules.iter().enumerate() {
                 assert_eq!(holds_rule(&dumped, rule), i == j, "{i} {j}");
             }

@@ -501,7 +501,12 @@ impl Advertised {
             .cloned()
             .collect();
         let mut failed = None;
-        for (_, tag, old, ends, ..) in others {
+        for (index, tag, old, ends, ..) in others {
+            // The program holds the same route with that preference itself:
+            // it stays the program's, and this one as it was taken.
+            if crate::prefer::entry(index, &old.held_preference(preference)).is_some() {
+                continue;
+            }
             if let Err(e) = (self.apply)(&old, false, tag) {
                 failed.get_or_insert(e);
                 continue;

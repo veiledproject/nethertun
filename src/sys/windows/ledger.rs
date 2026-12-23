@@ -181,7 +181,8 @@ fn kept(text: &str, boot: u64) -> Vec<String> {
 }
 
 fn current(text: &str, boot: u64) -> impl Iterator<Item = &str> {
-    let mut lines = text.lines();
+    // The crate ends every line it writes: one without its end was cut.
+    let mut lines = text.rfind('\n').map_or("", |end| &text[..end]).lines();
     let written = lines
         .next()
         .and_then(|l| l.strip_prefix("boot "))
@@ -309,14 +310,90 @@ pub(crate) fn add(tag: u8, line: &str) -> io::Result<()> {
     })
 }
 
-/// Adds `line` to the ledger of `tag` where no line there starts with
-/// `prefix`: the first value recorded is the one to put back.
-pub(crate) fn add_first(tag: u8, prefix: &str, line: &str) -> io::Result<()> {
+/// What an interface forwarded before a run changed it, for each version
+/// the run changed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Forwarding {
+    pub(crate) luid: u64,
+    pub(crate) ipv4: Option<bool>,
+    pub(crate) ipv6: Option<bool>,
+}
+
+impl Forwarding {
+    /// Reads a line [`Forwarding::line`] wrote, and nothing else.
+    pub(crate) fn parse(line: &str) -> Option<Forwarding> {
+        let bit = |text: &str| match text {
+            "0" => Some(Some(false)),
+            "1" => Some(Some(true)),
+            "-" => Some(None),
+            _ => None,
+        };
+        let ["forwarding", luid, v4, v6] = line.split(' ').collect::<Vec<_>>()[..] else {
+            return None;
+        };
+        Some(Forwarding {
+            luid: u64::from_str_radix(luid, 16).ok()?,
+            ipv4: bit(v4)?,
+            ipv6: bit(v6)?,
+        })
+    }
+
+    fn line(&self) -> String {
+        let bit = |b: Option<bool>| b.map_or("-", |b| if b { "1" } else { "0" });
+        format!(
+            "forwarding {:x} {} {}",
+            self.luid,
+            bit(self.ipv4),
+            bit(self.ipv6)
+        )
+    }
+
+    /// Returns what is recorded of the interface `luid` before a change from
+    /// `had` to `to`, over `recorded`, what earlier changes left.
+    pub(crate) fn changing(
+        recorded: Option<&Forwarding>,
+        luid: u64,
+        had: (bool, bool),
+        to: (bool, bool),
+    ) -> Forwarding {
+        let first = |r: Option<bool>, had: bool, to: bool| r.or((had != to).then_some(had));
+        Forwarding {
+            luid,
+            ipv4: first(recorded.and_then(|r| r.ipv4), had.0, to.0),
+            ipv6: first(recorded.and_then(|r| r.ipv6), had.1, to.1),
+        }
+    }
+
+    /// Returns what stays recorded once the interface forwards as `now`
+    /// says: the versions that differ from before. A later change of one
+    /// that does not is another program's.
+    pub(crate) fn still_changed(self, now: (bool, bool)) -> Option<Forwarding> {
+        let left = Forwarding {
+            ipv4: self.ipv4.filter(|b| *b != now.0),
+            ipv6: self.ipv6.filter(|b| *b != now.1),
+            ..self
+        };
+        (left.ipv4.is_some() || left.ipv6.is_some()).then_some(left)
+    }
+}
+
+/// Returns what the ledger of `tag` holds of the forwarding of the
+/// interface `luid`.
+pub(crate) fn forwarding(tag: u8, luid: u64) -> io::Result<Option<Forwarding>> {
+    Ok(read(tag)?
+        .iter()
+        .filter_map(|l| Forwarding::parse(l))
+        .find(|f| f.luid == luid))
+}
+
+/// Has the ledger of `tag` hold `held` of the forwarding of the interface
+/// `luid`, in place of what it held.
+pub(crate) fn set_forwarding(tag: u8, luid: u64, held: Option<&Forwarding>) -> io::Result<()> {
+    let prefix = format!("forwarding {luid:x} ");
     locked(|boot| {
         let mut all = lines(tag, boot)?;
-        if !all.iter().any(|l| l.starts_with(prefix)) {
-            all.push(line.to_string());
-        }
+        all.retain(|l| !l.starts_with(&prefix));
+        all.extend(held.map(Forwarding::line));
         write(tag, &all, boot)
     })
 }
@@ -341,6 +418,47 @@ pub(crate) fn read(tag: u8) -> io::Result<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn forwarding_is_recorded_for_the_versions_changed() {
+        let f = |ipv4, ipv6| Forwarding {
+            luid: 0xab,
+            ipv4,
+            ipv6,
+        };
+        // IPv6 was off and stays so: nothing of it is put back later.
+        let first = Forwarding::changing(None, 0xab, (false, false), (true, false));
+        assert_eq!(first, f(Some(false), None));
+        assert_eq!(first.line(), "forwarding ab 0 -");
+        assert_eq!(first.still_changed((true, false)), Some(first));
+        // The first value stays the one to put back, and one put back is
+        // recorded no longer.
+        let next = Forwarding::changing(Some(&first), 0xab, (true, false), (false, true));
+        assert_eq!(next, f(Some(false), Some(false)));
+        assert_eq!(
+            next.still_changed((false, true)),
+            Some(f(None, Some(false)))
+        );
+        assert_eq!(first.still_changed((false, false)), None);
+        for whole in [first, next, f(Some(true), Some(true))] {
+            assert_eq!(Forwarding::parse(&whole.line()), Some(whole));
+        }
+        // A damaged line says nothing, so nothing is turned off by it.
+        for bad in [
+            "forwarding ab x 1",
+            "forwarding ab 1 ",
+            "forwarding ab 1",
+            "forwarding ab 1 1 1",
+            "forwarding x 1 1",
+            "forwarding ab 01 1",
+        ] {
+            assert_eq!(Forwarding::parse(bad), None, "{bad}");
+        }
+        assert_eq!(
+            kept("boot 9\nforwarding ab 1 1\nforwarding ab 1", 9).len(),
+            1
+        );
+    }
 
     #[test]
     fn a_ledger_of_an_earlier_start_is_empty() {

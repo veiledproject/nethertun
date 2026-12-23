@@ -2229,7 +2229,7 @@ pub(crate) struct Interface {
 #[cfg(target_os = "linux")]
 impl Drop for Interface {
     fn drop(&mut self) {
-        self.let_go();
+        let _ = self.let_go();
     }
 }
 
@@ -2238,24 +2238,60 @@ impl Interface {
     /// Takes the interface back, with its resolvers, once: a later
     /// interface may get its name. Each read that waits on its device ends
     /// as the interface goes.
-    pub(crate) fn let_go(&self) {
-        if self.gone.swap(true, std::sync::atomic::Ordering::AcqRel) {
-            return;
-        }
+    ///
+    /// # Errors
+    ///
+    /// Fails where its resolvers stay in `/etc/resolv.conf`. A later call
+    /// goes on with them, and with an interface the kernel refused to
+    /// remove, which goes with its device all the same.
+    pub(crate) fn let_go(&self) -> io::Result<()> {
+        use std::sync::atomic::Ordering;
         let Some(netlink) = &self.netlink else {
-            return;
+            return Ok(());
         };
         let mut netlink = netlink
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _ = resolvconf::release(self.index, &self.name, || netlink.names());
-        if netlink.is_tun(self.index, &self.name).unwrap_or(false)
-            && netlink.remove_link(self.index).is_ok()
-        {
-            resolved::forget(self.index);
+        if self.gone.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let released = resolvconf::release(self.index, &self.name, || netlink.names());
+        let away = match netlink.is_tun(self.index, Some(&self.name)) {
+            Ok(false) => true,
+            Ok(true) => {
+                let removed = netlink.remove_link(self.index).is_ok();
+                if removed {
+                    resolved::forget(self.index);
+                }
+                removed
+            }
+            Err(_) => false,
+        };
+        self.gone.store(away && released.is_ok(), Ordering::Release);
+        released
+    }
+
+    /// Fails where the interface is gone, though another has its index:
+    /// nothing of this one is to be given to that one.
+    pub(crate) fn check_there(&self) -> io::Result<()> {
+        if self.netlink()?.is_tun(self.index, None)? {
+            Ok(())
+        } else {
+            Err(io::Error::from_raw_os_error(ENODEV_CODE))
         }
     }
+
+    /// Returns whether the system has the interface still, in its own
+    /// network namespace.
+    pub(crate) fn is_there(&self) -> io::Result<bool> {
+        Ok(self.netlink()?.names()?.contains_key(&self.index))
+    }
 }
+
+/// How an interface looks local names up, and how it did before the crate's
+/// first change of that, where there was one.
+#[cfg(target_os = "linux")]
+pub(crate) type LookupsHeld = (resolved::LocalNames, Option<resolved::LocalNames>);
 
 /// Returns early with what a `VpnService` tunnel does, where the interface
 /// is one.
@@ -2459,16 +2495,24 @@ impl Interface {
     /// Ends the changes of a `VpnService` tunnel: the interface is going,
     /// and its device closes next.
     #[cfg(target_os = "android")]
-    pub(crate) fn close(&self) {
+    #[expect(clippy::unnecessary_wraps, reason = "the same signature as macOS")]
+    pub(crate) fn close(&self) -> io::Result<()> {
         if let Some(t) = &self.handed {
             t.close();
         }
+        Ok(())
     }
 
     /// Nothing is left to take back: the tunnel goes with its descriptor.
     #[cfg(target_os = "android")]
-    #[expect(clippy::unused_self, reason = "the same signature as Linux")]
-    pub(crate) fn let_go(&self) {}
+    #[expect(
+        clippy::unused_self,
+        clippy::unnecessary_wraps,
+        reason = "the same signature as Linux"
+    )]
+    pub(crate) fn let_go(&self) -> io::Result<()> {
+        Ok(())
+    }
 
     /// Each change of the kernel's took effect as it was made; a
     /// `VpnService` tunnel is established anew.
@@ -2631,7 +2675,7 @@ impl Interface {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if on {
                 if let Some(held) = before.as_ref() {
-                    resolved::set_local_names(self.index, held)?;
+                    resolved::restore_local_names(self.index, held)?;
                 }
                 *before = None;
                 return Ok(());
@@ -2649,6 +2693,28 @@ impl Interface {
                 "an app cannot turn off lookups of local names on its tunnel",
             ))
         }
+    }
+
+    /// Returns how systemd-resolved looks local names up on the interface,
+    /// and how it did before the crate's first change.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn local_names(&self) -> io::Result<LookupsHeld> {
+        let before = *self
+            .local_names
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Ok((resolved::local_names(self.index)?, before))
+    }
+
+    /// Puts back what [`Interface::local_names`] returned.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn put_local_names(&self, held: &LookupsHeld) -> io::Result<()> {
+        let mut before = self
+            .local_names
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *before = held.1;
+        resolved::set_local_names(self.index, &held.0)
     }
 
     /// Returns whether systemd-resolved looks no local name up on the
@@ -2757,6 +2823,7 @@ impl Interface {
             mac: link.mac,
             addresses: n.addresses(self.index)?,
             routes: n.routes_of(self.index, tag)?,
+            mtus_differ: false,
             moved: None,
         })
     }

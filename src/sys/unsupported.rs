@@ -179,7 +179,10 @@ impl Interface {
         Err(unsupported("an interface"))
     }
 
-    pub(crate) fn let_go(&self) {}
+    #[expect(clippy::unnecessary_wraps, reason = "the same signature as Linux")]
+    pub(crate) fn let_go(&self) -> io::Result<()> {
+        Ok(())
+    }
 
     pub(crate) fn set_mtu(&self, _: u32) -> io::Result<()> {
         Err(unsupported("an interface"))

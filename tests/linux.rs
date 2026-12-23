@@ -2020,7 +2020,7 @@ fn an_address_put_in_place_of_a_marked_one_without_a_mark_stays() {
     ip(&["link", "add", "nt-held8", "type", "dummy"]);
     let index = index_of("nt-held8");
     let address = "100.96.5.5/24".parse().unwrap();
-    let tag = Tag::new(246).unwrap();
+    let tag = Tag::new(254).unwrap();
     system::add_address(index, address, Some(tag)).unwrap();
     // A kernel that keeps an address's protocol shows the tag's.
     let marked = ip(&["-d", "address", "show", "dev", "nt-held8"]).contains("proto 246");
@@ -2382,6 +2382,10 @@ fn a_failed_change_does_not_restore_routes_the_caller_removed() {
             && [a.destination(), b.destination()].contains(&r.route.destination())),
         "{routes:?}"
     );
+    // What the program let go of, another interface may take.
+    let other = Tun::create(&Config::new("nt-undo10")).unwrap();
+    route::add(other.index(), &b, None).unwrap();
+    drop(other);
     // A change that succeeds gives the interface what it describes.
     ip(&["route", "del", "10.99.0.0/16", "dev", "nt-undo9"]);
     tun.apply(&config).unwrap();
@@ -3202,6 +3206,93 @@ fn an_interface_closes_after_the_process_gave_up_its_rights() {
     .unwrap();
 }
 
+/// What closing could not put back is reported, and the next call puts it
+/// back, though the interface has gone.
+#[test]
+#[ignore = "changes the machine: run by `cargo xtask linux`"]
+fn a_close_that_leaves_the_resolvers_says_so_and_goes_on() {
+    use std::os::unix::fs::PermissionsExt;
+    const FILE: &str = "/etc/resolv.conf";
+    if !in_container() || std::env::var_os("NETHERTUN_RESOLVED").is_some() {
+        return;
+    }
+    let read = || std::fs::read_to_string(FILE).unwrap();
+    let before = read();
+    let mode = std::fs::metadata(FILE).unwrap().permissions();
+    let tun = Tun::create(
+        &Config::new("nt-cl5")
+            .with_address("10.78.5.5/24".parse().unwrap())
+            .with_resolvers(Resolvers::new(["10.78.5.1".parse().unwrap()])),
+    )
+    .unwrap();
+    assert_ne!(read(), before);
+    std::fs::set_permissions(FILE, std::fs::Permissions::from_mode(0o444)).unwrap();
+    let refused = std::thread::scope(|s| {
+        s.spawn(|| {
+            give_up_capabilities();
+            tun.close()
+        })
+        .join()
+        .unwrap()
+    });
+    std::fs::set_permissions(FILE, mode).unwrap();
+    assert_eq!(refused.unwrap_err().kind(), ErrorKind::PermissionDenied);
+    assert_eq!(
+        tun.read(&mut [0; 100]).unwrap_err().kind(),
+        ErrorKind::Stopped
+    );
+    assert_ne!(read(), before);
+    tun.close().unwrap();
+    assert_eq!(read(), before);
+}
+
+/// Closing from a thread in another network namespace waits for the
+/// interface in its own.
+#[test]
+#[ignore = "changes the machine: run by `cargo xtask linux`"]
+fn closing_in_another_namespace_looks_in_the_interfaces_own() {
+    unsafe extern "C" {
+        fn unshare(flags: i32) -> i32;
+    }
+    /// `CLONE_NEWNET`.
+    const NEW_NETWORK: i32 = 0x4000_0000;
+    use std::os::fd::AsFd;
+    if !in_container() {
+        return;
+    }
+    let there = || {
+        system::interfaces()
+            .unwrap()
+            .iter()
+            .any(|i| i.name == "nt-cl6")
+    };
+    let tun = Tun::create(&Config::new("nt-cl6")).unwrap();
+    let held = tun.device().as_fd().try_clone_to_owned().unwrap();
+    let elsewhere = std::thread::scope(|s| {
+        s.spawn(|| {
+            // SAFETY: gives this thread a network namespace of its own, and
+            // touches no memory.
+            if unsafe { unshare(NEW_NETWORK) } != 0 {
+                return None;
+            }
+            give_up_capabilities();
+            Some(tun.close())
+        })
+        .join()
+        .unwrap()
+    });
+    let Some(elsewhere) = elsewhere else {
+        eprintln!("skipped: the container may make no network namespace");
+        return;
+    };
+    // Without rights, while another holds the device, it stays.
+    assert_eq!(elsewhere.unwrap_err().kind(), ErrorKind::TimedOut);
+    assert!(there());
+    drop(held);
+    tun.close().unwrap();
+    assert!(!there());
+}
+
 /// Closing takes the interface from another holder of its device, too.
 #[test]
 #[ignore = "changes the machine"]
@@ -3253,7 +3344,8 @@ fn a_routing_rule_another_program_removed_comes_back() {
         .with_route(Route::new("::/0".parse().unwrap()).preferred())
         .with_route(Route::new("10.99.0.0/16".parse().unwrap()).with_scope())
         .with_route(Route::new("10.98.0.0/16".parse().unwrap()).reserve());
-    let second = config("nt-rule1", 2);
+    // And a length no route of the first interface has.
+    let second = config("nt-rule1", 2).with_route(Route::new("10.96.32.0/19".parse().unwrap()));
     let (a, b) = (Tun::create(&first).unwrap(), Tun::create(&second).unwrap());
     // One added beside the description, of a length of its own.
     let beside = Route::new("10.97.4.0/22".parse().unwrap());
@@ -3267,6 +3359,7 @@ fn a_routing_rule_another_program_removed_comes_back() {
             ("2001:db8::9", "nt-rule0"),
             ("10.97.4.9", "nt-rule0"),
             ("10.72.0.9", "nt-rule1"),
+            ("10.96.33.9", "nt-rule1"),
         ] {
             assert!(through(to, name), "{to} leaves elsewhere: {:?}", rules());
         }
@@ -3275,10 +3368,12 @@ fn a_routing_rule_another_program_removed_comes_back() {
     whole();
     flush_rules();
     assert_ne!(rules(), before);
+    // One interface's change brings back the rules of the whole process.
     a.apply(&first).unwrap();
-    b.apply(&second).unwrap();
     assert_eq!(rules(), before);
     whole();
+    b.apply(&second).unwrap();
+    assert_eq!(rules(), before);
     // The routes of one interface go too, while those of the other stay in
     // the tables the rules would bring into use.
     flush_rules();
@@ -3291,6 +3386,138 @@ fn a_routing_rule_another_program_removed_comes_back() {
     drop(a);
     drop(b);
     assert!(!rules().0.contains("from all lookup 1448"), "{:?}", rules());
+}
+
+/// A rule put back for a route of the crate's brings no route of another
+/// program's into use, which lies in a table beside the route's.
+#[test]
+#[ignore = "changes the machine: run by `cargo xtask linux`"]
+fn a_routing_rule_put_back_leaves_anothers_table_unused() {
+    if !in_container() {
+        return;
+    }
+    let config = Config::new("nt-rule2")
+        .with_address("10.70.3.5/24".parse().unwrap())
+        .with_route(Route::new("10.95.0.0/21".parse().unwrap()));
+    let tun = Tun::create(&config).unwrap();
+    flush_rules();
+    // The table of preferred routes of 21 bits.
+    let preferred = (0x5655_0000_u32 + 21).to_string();
+    ip(&[
+        "route",
+        "add",
+        "10.94.0.0/21",
+        "dev",
+        "nt-rule2",
+        "proto",
+        "static",
+        "table",
+        &preferred,
+    ]);
+    let applied = tun.apply(&config);
+    let rules = ip(&["-4", "rule", "show"]);
+    let through = ip(&["route", "get", "10.95.0.9"]);
+    ip(&["route", "flush", "table", &preferred]);
+    applied.unwrap();
+    assert!(!rules.contains(&preferred), "{rules}");
+    assert!(through.contains("nt-rule2"), "{through}");
+}
+
+/// The route to an address's network comes back though another table holds
+/// one to it, which no packet takes.
+#[test]
+#[ignore = "changes the machine: run by `cargo xtask linux`"]
+fn a_networks_route_comes_back_beside_one_in_another_table() {
+    if !in_container() {
+        return;
+    }
+    let config = Config::new("nt-conn0").with_address("10.70.4.5/24".parse().unwrap());
+    let tun = Tun::create(&config).unwrap();
+    let apart = Route::new("10.70.4.0/24".parse().unwrap()).with_table(333);
+    route::add(tun.index(), &apart, None).unwrap();
+    ip(&[
+        "route",
+        "del",
+        "10.70.4.0/24",
+        "dev",
+        "nt-conn0",
+        "table",
+        "main",
+    ]);
+    tun.apply(&config).unwrap();
+    let main = ip(&["route", "show", "dev", "nt-conn0", "table", "main"]);
+    assert!(main.contains("10.70.4.0/24"), "{main}");
+}
+
+/// A change that puts a low MTU back takes no IPv6 with it.
+#[test]
+#[ignore = "changes the machine: run by `cargo xtask linux`"]
+fn a_low_mtu_put_back_leaves_ipv6_in_place() {
+    if !in_container() {
+        return;
+    }
+    let small = Config::new("nt-ipv7")
+        .with_address("100.87.11.2/24".parse().unwrap())
+        .with_mtu(1000);
+    let tun = Tun::create(&small).unwrap();
+    ip(&["link", "set", "nt-ipv7", "mtu", "1500"]);
+    ip(&["-6", "address", "add", "fd77:7::2/64", "dev", "nt-ipv7"]);
+    let e = tun.apply(&small).unwrap_err();
+    assert_eq!(e.kind(), ErrorKind::Refused, "{e}");
+    let held = ip(&["-6", "address", "show", "dev", "nt-ipv7"]);
+    assert!(held.contains("fd77:7::2/64"), "{held}");
+}
+
+/// An interface that went leaves the next one of its index alone.
+#[test]
+#[ignore = "changes the machine: run by `cargo xtask linux`"]
+fn a_change_of_an_interface_that_went_leaves_the_next_alone() {
+    if !in_container() {
+        return;
+    }
+    let config = Config::new("nt-went0");
+    let tun = Tun::create(&config).unwrap();
+    let index = tun.index().to_string();
+    ip(&["link", "del", "nt-went0"]);
+    ip(&["link", "add", "nt-went1", "index", &index, "type", "dummy"]);
+    let e = tun
+        .apply(&config.with_address("10.70.5.5/24".parse().unwrap()))
+        .unwrap_err();
+    let held = ip(&["address", "show", "dev", "nt-went1"]);
+    ip(&["link", "del", "nt-went1"]);
+    assert_eq!(e.kind(), ErrorKind::Gone, "{e}");
+    assert!(!held.contains("10.70.5.5"), "{held}");
+}
+
+/// A route the program added itself stays its own when the advertised one
+/// beside it would take its preference.
+#[test]
+#[ignore = "changes the machine: run by `cargo xtask linux`"]
+fn an_advertised_route_never_takes_the_programs_own_with_it() {
+    use nethertun::{Preference, RouterAdvertisements};
+    if !in_container() {
+        return;
+    }
+    let config = Config::new("nt-adv9")
+        .with_address("fd91::5/64".parse().unwrap())
+        .with_router_advertisements(RouterAdvertisements::RoutesOnly { shortest: 48 });
+    let tun = Tun::create(&config).unwrap();
+    tun.write(&advertisement("2001:db8:91::", 48, 1800))
+        .unwrap();
+    let own = Route::new("2001:db8:91::/48".parse().unwrap())
+        .with_gateway("fe80::1".parse().unwrap())
+        .preferred();
+    route::add(tun.index(), &own, None).unwrap();
+    tun.apply(&config.with_advertised_preference(Preference::Preferred))
+        .unwrap();
+    tun.write(&advertisement("2001:db8:91::", 48, 0)).unwrap();
+    let left: Vec<Route> = route::list()
+        .unwrap()
+        .into_iter()
+        .filter(|r| r.index == tun.index() && r.route.destination() == own.destination())
+        .map(|r| r.route)
+        .collect();
+    assert_eq!(left, [own]);
 }
 
 /// Returns the answer to an LLMNR query for this machine's own name that a
@@ -3356,6 +3583,76 @@ fn llmnr_answer(tap: &Tap, wait: Duration) -> Option<Vec<u8>> {
     None
 }
 
+/// Returns whether the machine asks through `tap` for a name over
+/// `protocol`, `llmnr` or `mdns`, within `wait`.
+fn asks_over(tap: &Tap, protocol: &str, wait: Duration) -> bool {
+    let (name, port) = match protocol {
+        "llmnr" => ("nt-nobody", 5355u16),
+        _ => ("nt-nobody.local", 5353),
+    };
+    let mut buf = vec![0; 2000];
+    while tap.readable(Duration::ZERO).unwrap() {
+        tap.read(&mut buf).unwrap();
+    }
+    let end = Instant::now() + wait;
+    let mut asked = Command::new("resolvectl")
+        .args(["query", "--cache=no", "-p", protocol, name])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut found = false;
+    while !found && Instant::now() < end {
+        if tap.readable(Duration::from_millis(100)).unwrap() {
+            let n = tap.read(&mut buf).unwrap();
+            let f = &buf[..n];
+            // UDP over IPv4 or IPv6, with no options of either.
+            found =
+                (n > 38 && f[12..14] == [8, 0] && f[23] == 17 && f[36..38] == port.to_be_bytes())
+                    || (n > 58
+                        && f[12..14] == [0x86, 0xdd]
+                        && f[20] == 17
+                        && f[56..58] == port.to_be_bytes());
+        }
+    }
+    let _ = asked.kill();
+    asked.wait().unwrap();
+    found
+}
+
+/// Multicast DNS of the whole system, on until it drops.
+struct MulticastDns;
+
+impl MulticastDns {
+    const FOLDER: &str = "/run/systemd/resolved.conf.d";
+
+    fn on() -> MulticastDns {
+        std::fs::create_dir_all(Self::FOLDER).unwrap();
+        std::fs::write(
+            format!("{}/nt.conf", Self::FOLDER),
+            "[Resolve]\nLLMNR=yes\nMulticastDNS=yes\n",
+        )
+        .unwrap();
+        Self::restart();
+        MulticastDns
+    }
+
+    fn restart() {
+        let done = Command::new("systemctl")
+            .args(["restart", "systemd-resolved"])
+            .status()
+            .unwrap();
+        assert!(done.success());
+    }
+}
+
+impl Drop for MulticastDns {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(format!("{}/nt.conf", Self::FOLDER));
+        Self::restart();
+    }
+}
+
 /// The machine tells its name to nobody on an interface without lookups of
 /// local names, with resolvers and without.
 #[test]
@@ -3392,6 +3689,63 @@ fn an_interface_without_local_names_answers_for_none() {
     tap.apply(&quiet).unwrap();
     assert!(said("llmnr").ends_with(": no\n") && said("mdns").ends_with(": no\n"));
     assert_eq!(llmnr_answer(&tap, short), None, "after a repair");
+    // Each way goes back alone: one another program turned on stays as that
+    // has it.
+    drop(tap);
+    // A link looks names up over Multicast DNS only where the system does.
+    let _restarted = MulticastDns::on();
+    let tap = Tap::create(&plain).unwrap();
+    let link = tap.index().to_string();
+    let said = |what: &str| resolvectl(&[what, &link]);
+    for what in ["llmnr", "mdns"] {
+        resolvectl(&[what, &link, "yes"]);
+        assert!(said(what).ends_with(": yes\n"), "{}", said(what));
+        assert!(asks_over(&tap, what, wait), "no {what} without it");
+    }
+    tap.apply(&quiet).unwrap();
+    for what in ["llmnr", "mdns"] {
+        assert!(!asks_over(&tap, what, short), "{what} with it");
+    }
+    // A change that fails leaves each way as it found it.
+    resolvectl(&["llmnr", &link, "resolve"]);
+    let unreachable =
+        Route::new("10.73.64.0/24".parse().unwrap()).with_gateway("10.74.0.1".parse().unwrap());
+    tap.apply(&quiet.clone().with_route(unreachable))
+        .unwrap_err();
+    assert!(said("llmnr").ends_with(": resolve\n"), "{}", said("llmnr"));
+    assert!(said("mdns").ends_with(": no\n"), "{}", said("mdns"));
+    tap.apply(&plain).unwrap();
+    assert!(said("llmnr").ends_with(": resolve\n"), "{}", said("llmnr"));
+    assert!(said("mdns").ends_with(": yes\n"), "{}", said("mdns"));
+    for what in ["llmnr", "mdns"] {
+        assert!(asks_over(&tap, what, wait), "no {what} once put back");
+    }
+}
+
+/// The servers a link asks for every name are told so, whatever domains it
+/// has beside.
+#[test]
+#[ignore = "changes the machine: run by `cargo xtask linux`"]
+fn a_links_search_domain_hides_none_of_its_servers() {
+    if !in_container() || std::env::var_os("NETHERTUN_RESOLVED").is_none() {
+        return;
+    }
+    let tun = Tun::create(&Config::new("nt-names1")).unwrap();
+    let link = tun.index().to_string();
+    resolvectl(&["dns", &link, "10.73.1.53"]);
+    let domains = |route: &str| -> Vec<Vec<String>> {
+        resolvectl(&["default-route", &link, route]);
+        nethertun::resolver::list()
+            .unwrap()
+            .into_iter()
+            .filter(|r| r.index == tun.index())
+            .map(|r| r.domains)
+            .collect()
+    };
+    resolvectl(&["domain", &link, "lan.example"]);
+    let lan = vec!["lan.example".to_string()];
+    assert_eq!(domains("yes"), [vec![], lan.clone()]);
+    assert_eq!(domains("no"), [lan]);
 }
 
 /// The servers of a plain `/etc/resolv.conf` are listed beside those of

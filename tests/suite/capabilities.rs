@@ -964,7 +964,10 @@ fn closes<T: Sync>(
         let waits = s.spawn(|| {
             let mut buf = vec![0; 65_549];
             loop {
-                assert!(device(&first).readable(Duration::from_secs(60)).unwrap());
+                match device(&first).readable(Duration::from_secs(60)) {
+                    Ok(there) => assert!(there, "nothing came, and nothing closed"),
+                    Err(e) => return e.kind(),
+                }
                 if let Err(e) = device(&first).read(&mut buf) {
                     return e.kind();
                 }
@@ -973,15 +976,20 @@ fn closes<T: Sync>(
         std::thread::sleep(Duration::from_millis(300));
         // The last look finds nothing, and waits.
         let mut before = 0;
-        for _ in 0..1000 {
+        let pending = settles(|| {
             before = woken.0.load(Ordering::SeqCst);
-            if device(&first).poll_readable(&mut cx).is_pending() {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
+            device(&first).poll_readable(&mut cx).is_pending()
+        });
+        assert!(pending, "the device never ran dry");
         let began = Instant::now();
         close(&first).unwrap();
+        // A provider's tunnel stays the provider's.
+        if !tunnel_stays() {
+            assert!(
+                system::interfaces().unwrap().iter().all(|i| i.index != was),
+                "interface {was} is still there"
+            );
+        }
         assert_eq!(read.join().unwrap(), ErrorKind::Stopped);
         assert_eq!(waits.join().unwrap(), ErrorKind::Stopped);
         assert!(
@@ -994,21 +1002,20 @@ fn closes<T: Sync>(
             "the task sleeps on"
         );
     });
-    assert!(device(&first).poll_readable(&mut cx).is_ready());
-    assert!(device(&first).readable(Duration::from_secs(60)).unwrap());
+    match device(&first).poll_readable(&mut cx) {
+        std::task::Poll::Ready(r) => stopped(r),
+        std::task::Poll::Pending => panic!("a task waits on a closed interface"),
+    }
+    stopped(device(&first).readable(Duration::from_secs(60)).map(drop));
     stopped(device(&first).read(&mut [0; 100]).map(drop));
+    // Even what an open device refuses.
+    stopped(device(&first).read(&mut []).map(drop));
+    stopped(device(&first).write(&[]));
     let mut packet = vec![0; 60];
     (packet[0], packet[12], packet[13]) = (0x45, 8, 0);
     stopped(device(&first).write(&packet));
     stopped(apply(&first));
     close(&first).unwrap();
-    // A provider's tunnel stays the provider's.
-    if !tunnel_stays() {
-        assert!(
-            system::interfaces().unwrap().iter().all(|i| i.index != was),
-            "interface {was} is still there"
-        );
-    }
     // Its name, addresses and routes are free, and dropping it touches
     // nothing of the one that has them now.
     let second = make();

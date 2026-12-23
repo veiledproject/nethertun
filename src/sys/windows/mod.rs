@@ -427,13 +427,16 @@ fn families_of(index: u32) -> Vec<bool> {
 }
 
 fn luid_of(index: u32) -> io::Result<(u64, Option<[u8; 6]>)> {
-    LUIDS
+    let (luid, mac) = LUIDS
         .lock()
         .map_err(|_| io::Error::other("the adapters' LUIDs were poisoned"))?
         .iter()
         .find(|(i, _, _)| *i == index)
         .map(|(_, l, m)| (*l, *m))
-        .ok_or_else(|| io::Error::from_raw_os_error(1168))
+        .ok_or_else(|| io::Error::from_raw_os_error(1168))?;
+    // Another program can restart the adapter with another MAC.
+    let mac = mac.map(|m| open_tap(index).map_or(m, |t| t.mac()));
+    Ok((luid, mac))
 }
 
 /// Forgets the adapter of interface `index`, which goes, and the routes
@@ -685,10 +688,11 @@ pub(crate) fn cleanup(tag: u8) -> io::Result<()> {
 /// not say whether the interface is there, this fails, and the line stays
 /// for a later run.
 fn undo(line: &str) -> io::Result<()> {
-    if let ["forwarding", luid, v4, v6] = line.split(' ').collect::<Vec<_>>()[..] {
-        return match u64::from_str_radix(luid, 16) {
-            Ok(luid) if iphlp::presence(luid)? => {
-                iphlp::set_forwarding(luid, v4 == "1", v6 == "1", false)
+    if line.starts_with("forwarding ") {
+        return match ledger::Forwarding::parse(line) {
+            Some(f) if iphlp::presence(f.luid)? => {
+                let (v4, v6) = iphlp::forwarding(f.luid)?;
+                iphlp::set_forwarding(f.luid, f.ipv4.unwrap_or(v4), f.ipv6.unwrap_or(v6), false)
             }
             _ => Ok(()),
         };
@@ -2780,30 +2784,53 @@ fn every(mut each: impl Iterator<Item = Option<bool>> + Clone) -> bool {
     each.clone().any(|f| f == Some(true)) && each.all(|f| f != Some(false))
 }
 
-/// Sets forwarding for every interface the IP stack has, recording what
-/// each did before for `tag`, once, so that a later run puts it back.
+/// Sets forwarding for every interface the IP stack has, recording for
+/// `tag` what each version that changes did before the first change, so that
+/// a later run puts it back. One set back to that is no longer recorded.
 /// Where one interface fails, those set before it get back what they had,
 /// the last first, so the call changes every interface or none.
 pub(crate) fn set_system_forwarding(ipv4: bool, ipv6: bool, tag: u8) -> io::Result<()> {
-    let mut done: Vec<(u64, (bool, bool))> = Vec::new();
-    let set = |luid: u64, done: &mut Vec<(u64, (bool, bool))>| -> io::Result<()> {
-        let (v4, v6) = iphlp::forwarding(luid)?;
-        if tag != crate::iface::UNTAGGED {
-            ledger::add_first(
-                tag,
-                &format!("forwarding {luid:x} "),
-                &format!("forwarding {luid:x} {} {}", u8::from(v4), u8::from(v6)),
-            )?;
+    type Before = (u64, (bool, bool), Option<ledger::Forwarding>);
+    let mut done: Vec<Before> = Vec::new();
+    let tagged = tag != crate::iface::UNTAGGED;
+    let set = |luid: u64, done: &mut Vec<Before>| -> io::Result<()> {
+        let had = iphlp::forwarding(luid)?;
+        // An interface without a version forwards none of it, and none is
+        // recorded for it.
+        let has = iphlp::forwards(luid)?;
+        let to = (ipv4 && has.0.is_some(), ipv6 && has.1.is_some());
+        if had == to {
+            return Ok(());
         }
-        iphlp::set_forwarding(luid, ipv4, ipv6, false)?;
-        done.push((luid, (v4, v6)));
+        let mut recorded = None;
+        if tagged {
+            recorded = ledger::forwarding(tag, luid)?;
+            let now = ledger::Forwarding::changing(recorded.as_ref(), luid, had, to);
+            ledger::set_forwarding(tag, luid, Some(&now))?;
+        }
+        if let Err(e) = iphlp::set_forwarding(luid, ipv4, ipv6, false) {
+            if tagged && iphlp::forwarding(luid).is_ok_and(|now| now == had) {
+                let _ = ledger::set_forwarding(tag, luid, recorded.as_ref());
+            }
+            return Err(e);
+        }
+        done.push((luid, had, recorded));
+        if tagged && let Some(f) = ledger::forwarding(tag, luid)? {
+            ledger::set_forwarding(tag, luid, f.still_changed(to).as_ref())?;
+        }
         Ok(())
     };
     for luid in every_interface()? {
         if let Err(e) = set(luid, &mut done) {
             let mut put = Ok(());
-            for (luid, (v4, v6)) in done.into_iter().rev() {
-                let back = iphlp::set_forwarding(luid, v4, v6, false);
+            for (luid, (v4, v6), recorded) in done.into_iter().rev() {
+                let back = iphlp::set_forwarding(luid, v4, v6, false).and_then(|()| {
+                    if tagged {
+                        ledger::set_forwarding(tag, luid, recorded.as_ref())
+                    } else {
+                        Ok(())
+                    }
+                });
                 if put.is_ok() {
                     put = back;
                 }
@@ -2963,6 +2990,15 @@ impl Device {
         }
     }
 
+    /// Ends the wait of an async task on the device, and wakes it.
+    pub(crate) fn forget_waits(&self) {
+        match self {
+            Device::Wintun(w) => crate::notify::forget(w.waits),
+            Device::Tap(t) => t.tap.forget_waits(),
+            Device::Relay(r) => r.forget_waits(),
+        }
+    }
+
     /// Has `waker` woken once a read will not wait.
     pub(crate) fn register(&self, waker: &std::task::Waker) -> io::Result<()> {
         match self {
@@ -3096,7 +3132,8 @@ unsafe impl Send for WintunDevice {}
 // each taking a packet of its own from the ring; a received packet is
 // released by whichever thread holds it, in any order, which Wintun
 // allows, and the one packet the device holds back is reached only under
-// its lock.
+// its lock. The notifier's thread uses the event too, and `end` has it let go
+// before the session ends.
 unsafe impl Sync for WintunDevice {}
 
 impl WintunDevice {
@@ -3128,12 +3165,14 @@ impl WintunDevice {
     fn end(&self) {
         self.closing.store(true, Ordering::Release);
         // The event wakes one wait at once, while its session is there.
-        if !*self
-            .ended
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
         {
-            self.pass_on();
+            let ended = self
+                .ended
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !*ended {
+                self.pass_on();
+            }
         }
         let mut ended = self
             .ended
@@ -3158,10 +3197,11 @@ impl WintunDevice {
         unsafe { self.wintun.close(self.adapter) };
     }
 
-    /// Waits at most `ms` on the session's event.
+    /// Waits at most `ms` on the session's event. The caller holds the
+    /// session, by [`WintunDevice::session`].
     fn wait(&self, ms: u32) -> io::Result<bool> {
-        // SAFETY: `event` is the session's read event, alive while `self`
-        // is.
+        // SAFETY: `event` is the read event of the session, which the caller
+        // holds from ending.
         match unsafe { WaitForSingleObject(self.event, ms) } {
             WAIT_OBJECT_0 => Ok(true),
             WAIT_TIMEOUT => Ok(false),
@@ -3176,11 +3216,12 @@ impl WintunDevice {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Receives a packet from the ring, or `None` where it is empty.
+    /// Receives a packet from the ring, or `None` where it is empty. The
+    /// caller holds the session, by [`WintunDevice::session`].
     fn receive(&self) -> io::Result<Option<Received>> {
         let mut size = 0u32;
-        // SAFETY: `session` is alive while `self` is, and `size` is a valid
-        // place for the packet's size.
+        // SAFETY: the caller holds `session` from ending, and `size` is a
+        // valid place for the packet's size.
         let packet = unsafe { (self.wintun.receive)(self.session, &raw mut size) };
         if !packet.is_null() {
             return Ok(Some((packet, size)));
@@ -3249,10 +3290,11 @@ impl WintunDevice {
     /// it and found a packet: the event resets as one wait takes it, and an
     /// async task that waits on it beside this thread would otherwise sleep
     /// over the packet this look holds, or those behind the one a read
-    /// took. A task woken for nothing looks at the ring and waits again.
+    /// took. A task woken for nothing looks at the ring and waits again. The
+    /// caller holds the session, by its lock.
     fn pass_on(&self) {
-        // SAFETY: `event` is the session's read event, alive while `self`
-        // is.
+        // SAFETY: `event` is the read event of the session, which the caller
+        // holds from ending.
         unsafe { SetEvent(self.event) };
     }
 
@@ -3347,7 +3389,7 @@ impl WintunDevice {
         let end = std::time::Instant::now() + RING_WAIT;
         let out = loop {
             self.check_open()?;
-            // SAFETY: `session` is alive while `self` is.
+            // SAFETY: `_session` holds the session from ending.
             let out = unsafe { (self.wintun.allocate)(self.session, size) };
             if !out.is_null() {
                 break out;
@@ -3433,25 +3475,27 @@ const MAX_ADDRESSES: usize = 4 * crate::MAX_ENTRIES;
 /// The interface's resolver rules go with it.
 impl Drop for Interface {
     fn drop(&mut self) {
-        self.let_go();
+        let _ = self.let_go();
     }
 }
 
 impl Interface {
     /// Takes the interface's resolver rules back, once: a later adapter may
-    /// get its LUID.
-    pub(crate) fn let_go(&self) {
-        if self.gone.swap(true, Ordering::AcqRel) {
-            return;
+    /// get its LUID. Where the system refuses, a later call tries again.
+    pub(crate) fn let_go(&self) -> io::Result<()> {
+        if self.gone.load(Ordering::Acquire) {
+            return Ok(());
         }
         let rule = resolver_rules()
             .iter()
             .find(|(l, _, _, _)| *l == self.luid)
             .map(|(_, _, c, _)| c.clone());
         if let Some(comment) = rule {
-            let _ = nrpt::set(&comment, None);
+            nrpt::set(&comment, None)?;
             resolver_rules().retain(|(l, _, _, _)| *l != self.luid);
         }
+        self.gone.store(true, Ordering::Release);
+        Ok(())
     }
 }
 
@@ -3496,7 +3540,18 @@ impl Interface {
 
     pub(crate) fn set_mtu(&self, mtu: u32) -> io::Result<()> {
         self.settle_metric()?;
-        iphlp::set_mtu(luid_of(self.index)?.0, mtu)
+        iphlp::set_mtus(luid_of(self.index)?.0, Some(mtu), Some(mtu))
+    }
+
+    /// Returns the MTU of IPv4 and of IPv6, `None` for a version the
+    /// interface has not.
+    pub(crate) fn mtus(&self) -> io::Result<(Option<u32>, Option<u32>)> {
+        iphlp::mtus(luid_of(self.index)?.0)
+    }
+
+    /// Sets the MTU of each version alone, and leaves one given none.
+    pub(crate) fn set_mtus(&self, ipv4: Option<u32>, ipv6: Option<u32>) -> io::Result<()> {
+        iphlp::set_mtus(luid_of(self.index)?.0, ipv4, ipv6)
     }
 
     /// Gives the interface's TAP adapter the MAC `mac`, by restarting it
@@ -3646,8 +3701,13 @@ impl Interface {
         // The description's own route to the network, left as another
         // program took the address, goes first: Windows would make its own
         // of it. The change adds each route that is gone after.
+        // Another program's stays, and so does its metric: the check at the
+        // end of the change then says that the description has no route of
+        // its own there.
+        let net = address.network();
+        let bare = bare && !self.holds_anothers(net)?;
         if bare {
-            iphlp::remove_route(self.index, address.network(), None)?;
+            iphlp::remove_route(self.index, net, None)?;
         }
         if !iphlp::create_address(self.luid, address)? {
             return Ok(());
@@ -3668,6 +3728,18 @@ impl Interface {
         }
         made.push(address);
         Ok(())
+    }
+
+    /// Returns whether the adapter has a direct route to `net` that neither
+    /// this process nor Windows itself made.
+    fn holds_anothers(&self, net: Prefix) -> io::Result<bool> {
+        let there = iphlp::routes()?.iter().any(|e| {
+            e.index == self.index
+                && e.prefix == net
+                && e.gateway.is_none()
+                && e.protocol == iphlp::PROTO_NETMGMT
+        });
+        Ok(there && !known().added.contains(&(self.luid, net, None)))
     }
 
     /// Removes the route to `net` that Windows made with an address of the
@@ -3823,8 +3895,10 @@ impl Interface {
     pub(crate) fn state(&self, tag: u8) -> io::Result<State> {
         let (luid, mac) = luid_of(self.index)?;
         let (mtu, connected) = iphlp::link(luid, mac.is_some())?;
+        let (_, v6) = iphlp::mtus(luid)?;
         Ok(State {
             mtu,
+            mtus_differ: v6.is_some_and(|m| m != mtu),
             // A Wintun session is up while it runs. A TAP restart can
             // return before the stack reconnects. Let the caller undo
             // the change if the adapter is still down after the wait.
