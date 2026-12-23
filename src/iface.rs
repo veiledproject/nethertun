@@ -1880,6 +1880,29 @@ impl Interface {
                 None => steps.reached.config.routes.push(*r),
             }
         }
+        self.restore_rules(steps)
+    }
+
+    /// Adds again the routing rules that the routes need on Linux, those
+    /// that stay among them, where another program removed some. An undoing
+    /// leaves the rules as it finds them.
+    #[cfg_attr(
+        not(target_os = "linux"),
+        expect(
+            clippy::unused_self,
+            clippy::unnecessary_wraps,
+            reason = "the same signature as Linux"
+        )
+    )]
+    fn restore_rules(&self, steps: &mut Steps) -> Result<()> {
+        #[cfg(target_os = "linux")]
+        if !steps.undoing {
+            steps.take(self.sys.restore_rules().map_err(|e| {
+                Error::system(format!("{}: restoring the routing rules", self.name()), e)
+            }))?;
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = steps;
         Ok(())
     }
 

@@ -39,8 +39,9 @@ one, doing only what differs.
 - **Changes by others.** `apply` also puts right what another program
   changed of the interface: an address, route, MTU, MAC address or
   forwarding of the description that is gone or different. With the
-  description the interface holds, it does that alone. DNS servers are set
-  again only where the description changes them.
+  description the interface holds, it does that alone. On Linux it also puts
+  back the routing rules its routes need. DNS servers are set again only
+  where the description changes them.
 - A wrong argument fails with `InvalidInput` on every system, before
   anything is asked of the system.
 - Give an address only one prefix length in a description. To change it,
@@ -185,6 +186,11 @@ range:
   every packet before Nethertun's routes are seen.
 - **A rule above 30292** is looked at after Nethertun's preferred and scoped
   routes, and before the system's main table where it is below 32766.
+
+**Rules another program removes.** A network manager may remove rules it did
+not make. Packets then no longer take Nethertun's routes, except those in
+reserve. `apply` adds the missing rules again, for every route of the process.
+Nethertun does not watch for this: call `apply` after such a change.
 
 ### Routes of several programs
 

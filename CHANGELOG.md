@@ -25,7 +25,7 @@ supported Rust is not counted as breaking.
 ### Changed
 
 - `apply` puts right the addresses, routes and MTU of the interface that
-  another program changed.
+  another program changed, and the routing rules its routes need on Linux.
 - A native TAP interface on Linux answers ARP for its own addresses alone.
 - The routing rules on Linux have priorities from 29000 to 30292, which a
   program can rely on.

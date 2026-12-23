@@ -518,6 +518,50 @@ fn forget_made(index: u32, placed: &Route, protocol: u8) {
     made(|all| all.retain(|m| m.0 != key));
 }
 
+/// Returns whether `row`, a route of the system's, is the one this process
+/// added as `made`.
+fn is_made(row: &Dumped1, made: &Made) -> bool {
+    let ((index, table, prefix, gateway, protocol, _), metric) = made;
+    row.unicast
+        && row.table == *table
+        && row.prefix == *prefix
+        && row.protocol == *protocol
+        && row.metric == *metric
+        && row.hops.iter().any(|(i, g, _)| i == index && g == gateway)
+}
+
+/// Returns whether one of `tables`, for routes of the version `ipv6`, is in
+/// use by a route this process added, by `made`: one that `routes`, the
+/// system's, hold, or one through interface `index` that the system dropped,
+/// such as with the link. The routes there are then the crate's, even where
+/// another program removed the rules that look in them.
+fn in_use(made: &[Made], routes: &[Dumped1], index: u32, ipv6: bool, tables: &[u32]) -> bool {
+    made.iter().any(|m| {
+        let (through, table, prefix, ..) = m.0;
+        prefix.address().is_ipv6() == ipv6
+            && tables.contains(&table)
+            && (through == index || routes.iter().any(|r| is_made(r, m)))
+    })
+}
+
+/// Returns whether `held`, a rule of the system's, is `rule`, one of the
+/// crate's shared rules as the crate adds it.
+#[cfg(target_os = "linux")]
+fn holds_rule(held: &[u8], rule: &[u8]) -> bool {
+    // The family, the action and the flags: the rest of the header says
+    // what the attributes do.
+    let same = |at: std::ops::Range<usize>| {
+        held.get(at.clone())
+            .is_some_and(|h| Some(h) == rule.get(at))
+    };
+    let attrs = attributes(held, 12);
+    same(0..1)
+        && same(7..12)
+        && attributes(rule, 12)
+            .iter()
+            .all(|(kind, value)| find(&attrs, *kind) == Some(*value))
+}
+
 /// Returns whether `routes`, the system's, hold `placed` through interface
 /// `index` with `protocol` at `metric`.
 fn there_at(routes: &[Dumped1], placed: &Route, index: u32, protocol: u8, metric: u32) -> bool {
@@ -1918,13 +1962,94 @@ impl Netlink {
         } else {
             Vec::new()
         };
+        self.request_rules(&bodies)
+    }
+
+    /// Adds the rules `bodies`. Those there already are no failure.
+    fn request_rules(&mut self, bodies: &[Vec<u8>]) -> io::Result<()> {
         for body in bodies {
-            match self.request(RTM_NEWRULE, NLM_F_CREATE | NLM_F_EXCL, &body) {
+            match self.request(RTM_NEWRULE, NLM_F_CREATE | NLM_F_EXCL, body) {
                 Err(e) if e.raw_os_error() == Some(EEXIST) => {}
                 other => other?,
             }
         }
         Ok(())
+    }
+
+    /// Adds again the rules that the routes this process added need and that
+    /// another program removed. Where none is missing it only reads, so that
+    /// it works in a process that gave up its rights.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn restore_rules(&mut self) -> io::Result<()> {
+        if self.missing_rules()?.is_empty() {
+            return Ok(());
+        }
+        // Another process may have been between a route and its rules: the
+        // answer that counts is the one read in turn.
+        let _turn = turn()?;
+        let missing = self.missing_rules()?;
+        self.request_rules(&missing)
+    }
+
+    /// Returns the rules that the system lacks of those that the routes this
+    /// process added, and the system holds, need.
+    #[cfg(target_os = "linux")]
+    fn missing_rules(&mut self) -> io::Result<Vec<Vec<u8>>> {
+        let made: Vec<Made> = made(|all| {
+            all.iter()
+                .filter(|m| crates_table(m.0.1))
+                .copied()
+                .collect()
+        });
+        if made.is_empty() {
+            return Ok(Vec::new());
+        }
+        // The system's routes in the crate's tables, by what an added one is
+        // looked up with.
+        let mut held: BTreeMap<(u32, Prefix), Vec<Dumped1>> = BTreeMap::new();
+        for r in self.routes()? {
+            if crates_table(r.table) {
+                held.entry((r.table, r.prefix)).or_default().push(r);
+            }
+        }
+        // One route of each version, interface and table is enough.
+        let needed: BTreeSet<(bool, u32, u32, u8)> = made
+            .iter()
+            .filter(|m| {
+                held.get(&(m.0.1, m.0.2))
+                    .is_some_and(|rows| rows.iter().any(|r| is_made(r, m)))
+            })
+            .map(|m| (m.0.2.address().is_ipv6(), m.0.0, m.0.1, m.0.2.prefix_len()))
+            .collect();
+        if needed.is_empty() {
+            return Ok(Vec::new());
+        }
+        let names = self.names()?;
+        let mut bodies: Vec<Vec<u8>> = Vec::new();
+        for (ipv6, index, table, len) in needed {
+            let rules = if is_scoped(table, index) {
+                // An interface gone meanwhile took its routes with it.
+                names
+                    .get(&index)
+                    .map(|name| scope_rule_body(ipv6, name, table))
+                    .into_iter()
+                    .collect()
+            } else {
+                preferred_rule_bodies(ipv6, len).to_vec()
+            };
+            for b in rules {
+                if !bodies.contains(&b) {
+                    bodies.push(b);
+                }
+            }
+        }
+        let rules = self.dump(RTM_GETRULE, &[0; 12])?;
+        bodies.retain(|b| {
+            !rules
+                .iter()
+                .any(|(kind, held)| *kind == RTM_NEWRULE && holds_rule(held, b))
+        });
+        Ok(bodies)
     }
 
     /// Removes the shared rules whose tables hold no route of their
@@ -2007,7 +2132,10 @@ impl Netlink {
             .map(|(_, b)| b)
             .collect();
         let routes = self.routes()?;
-        if foreign_in(&rules, &routes, dst.address().is_ipv6(), &tables) {
+        let ipv6 = dst.address().is_ipv6();
+        if foreign_in(&rules, &routes, ipv6, &tables)
+            && !made(|all| in_use(all, &routes, index, ipv6, &tables))
+        {
             let named: Vec<String> = tables.iter().map(|t| format!("{t:#x}")).collect();
             return Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
@@ -3182,6 +3310,81 @@ mod tests {
             false,
             &[scoped_table(6).unwrap()]
         ));
+    }
+
+    #[test]
+    fn a_table_this_process_uses_is_the_crates() {
+        let table = plain_table(16);
+        let made: Made = ((7, table, prefix("10.2.0.0/16"), None, 4, 0), 0);
+        let row = Dumped1 {
+            prefix: prefix("10.2.0.0/16"),
+            table,
+            protocol: 4,
+            unicast: true,
+            metric: 0,
+            mtu: None,
+            hops: vec![(7, None, false)],
+            object: None,
+        };
+        let held = std::slice::from_ref(&row);
+        // Held by the system, for a route through any interface.
+        assert!(in_use(&[made], held, 9, false, &[table]));
+        // Dropped by the system, for the interface it went through alone.
+        assert!(in_use(&[made], &[], 7, false, &[table]));
+        assert!(!in_use(&[made], &[], 9, false, &[table]));
+        // Another version, another table, and nothing added.
+        assert!(!in_use(&[made], held, 7, true, &[table]));
+        assert!(!in_use(&[made], held, 7, false, &[plain_table(24)]));
+        assert!(!in_use(&[], held, 7, false, &[table]));
+        // Another program's route differs in a part of its key.
+        for other in [
+            Dumped1 {
+                protocol: 5,
+                ..row.clone()
+            },
+            Dumped1 {
+                metric: 9,
+                ..row.clone()
+            },
+            Dumped1 {
+                hops: vec![(8, None, false)],
+                ..row.clone()
+            },
+            Dumped1 {
+                unicast: false,
+                ..row.clone()
+            },
+        ] {
+            assert!(!is_made(&other, &made));
+        }
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_shared_rule_is_known_among_the_systems() {
+        let rules = preferred_rule_bodies(false, 16);
+        for (i, held) in rules.iter().enumerate() {
+            // The kernel adds attributes of its own to a dumped rule.
+            let mut dumped = held.clone();
+            attr(&mut dumped, 200, &[0; 4]);
+            for (j, rule) in rules.iter().enumerate() {
+                assert_eq!(holds_rule(&dumped, rule), i == j, "{i} {j}");
+            }
+            assert!(!holds_rule(held, &preferred_rule_bodies(true, 16)[i]));
+            assert!(!holds_rule(held, &preferred_rule_bodies(false, 17)[i]));
+            // The last attribute is one byte and three of padding.
+            for end in 0..held.len() - 3 {
+                assert!(!holds_rule(&held[..end], held), "cut at {end}");
+            }
+        }
+        // The rule of an interface under its former name is another.
+        let table = scoped_table(5).unwrap();
+        let (old, new) = (
+            scope_rule_body(false, "nt0", table),
+            scope_rule_body(false, "nt1", table),
+        );
+        assert!(holds_rule(&old, &old));
+        assert!(!holds_rule(&old, &new));
     }
 
     #[test]

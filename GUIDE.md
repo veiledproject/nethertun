@@ -325,7 +325,8 @@ an address, the MTU, the resolvers, the forwarding or the tag.
 
 - **What another program changed** comes back: `apply` with
   `tun.config()` puts right an address, route or MTU of the interface that
-  something else removed or changed.
+  something else removed or changed. On Linux it also puts back the routing
+  rules that Nethertun's routes need.
 
 Run `cargo run --example change`.
 

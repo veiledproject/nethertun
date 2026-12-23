@@ -3224,3 +3224,71 @@ fn a_closed_interface_goes_from_every_holder_of_its_device() {
     assert!(other.read(&mut [0; 100]).is_err());
     Tun::create(&config).unwrap();
 }
+
+/// Takes away every routing rule but the kernel's own, as a network
+/// manager does that starts and removes those it did not make.
+fn flush_rules() {
+    for v in ["-4", "-6"] {
+        ip(&[v, "rule", "flush"]);
+        ip(&[v, "rule", "add", "pref", "32766", "table", "main"]);
+    }
+    ip(&["-4", "rule", "add", "pref", "32767", "table", "default"]);
+}
+
+/// The rules that order the routes are part of what `apply` puts right.
+#[test]
+#[ignore = "changes the machine: run by `cargo xtask linux`"]
+fn a_routing_rule_another_program_removed_comes_back() {
+    if !in_container() {
+        return;
+    }
+    let config = |name: &str, n: u8| {
+        Config::new(name)
+            .with_address(format!("10.70.{n}.5/24").parse().unwrap())
+            .with_address(format!("fd00:70:{n}::5/64").parse().unwrap())
+            .with_route(Route::new(format!("10.{}.0.0/16", 70 + n).parse().unwrap()))
+    };
+    let first = config("nt-rule0", 1)
+        .with_route(Route::new("0.0.0.0/0".parse().unwrap()).preferred())
+        .with_route(Route::new("::/0".parse().unwrap()).preferred())
+        .with_route(Route::new("10.99.0.0/16".parse().unwrap()).with_scope())
+        .with_route(Route::new("10.98.0.0/16".parse().unwrap()).reserve());
+    let second = config("nt-rule1", 2);
+    let (a, b) = (Tun::create(&first).unwrap(), Tun::create(&second).unwrap());
+    // One added beside the description, of a length of its own.
+    let beside = Route::new("10.97.4.0/22".parse().unwrap());
+    route::add(a.index(), &beside, None).unwrap();
+    let rules = || (ip(&["-4", "rule", "show"]), ip(&["-6", "rule", "show"]));
+    let through = |to: &str, name: &str| ip(&["route", "get", to]).contains(&format!("dev {name}"));
+    let whole = || {
+        for (to, name) in [
+            ("10.71.0.9", "nt-rule0"),
+            ("192.0.2.9", "nt-rule0"),
+            ("2001:db8::9", "nt-rule0"),
+            ("10.97.4.9", "nt-rule0"),
+            ("10.72.0.9", "nt-rule1"),
+        ] {
+            assert!(through(to, name), "{to} leaves elsewhere: {:?}", rules());
+        }
+    };
+    let before = rules();
+    whole();
+    flush_rules();
+    assert_ne!(rules(), before);
+    a.apply(&first).unwrap();
+    b.apply(&second).unwrap();
+    assert_eq!(rules(), before);
+    whole();
+    // The routes of one interface go too, while those of the other stay in
+    // the tables the rules would bring into use.
+    flush_rules();
+    ip(&["link", "set", "nt-rule0", "down"]);
+    ip(&["link", "set", "nt-rule0", "up"]);
+    a.apply(&first).unwrap();
+    b.apply(&second).unwrap();
+    assert!(through("10.71.0.9", "nt-rule0") && through("10.72.0.9", "nt-rule1"));
+    // They go with the last route that needs them.
+    drop(a);
+    drop(b);
+    assert!(!rules().0.contains("from all lookup 1448"), "{:?}", rules());
+}

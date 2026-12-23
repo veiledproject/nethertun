@@ -2423,6 +2423,13 @@ impl Interface {
         self.netlink()?.add_route(self.index, route, tag)
     }
 
+    /// Adds again the routing rules of this process's routes that another
+    /// program removed.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn restore_rules(&self) -> io::Result<()> {
+        self.netlink()?.restore_rules()
+    }
+
     pub(crate) fn remove_route(&self, route: &Route, tag: u8) -> io::Result<()> {
         handed!(self, t => t.remove_route(route));
         self.netlink()?.remove_route(self.index, route, tag)
