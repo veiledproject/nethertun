@@ -3431,3 +3431,71 @@ fn the_resolvers_of_a_plain_file_are_listed_beside_the_links() {
     );
     assert_eq!(unread.unwrap_err().kind(), ErrorKind::Other);
 }
+
+/// A MAC that another program, as udev does with a new link, writes once
+/// over the one just set does not make the creation fail.
+#[test]
+#[ignore = "changes the machine: run by `cargo xtask linux`"]
+fn a_mac_written_over_while_the_interface_is_made_is_set_again() {
+    if !in_container() {
+        return;
+    }
+    for i in 0..5u8 {
+        let name = format!("nt-udev{i}");
+        let mac = [2, 0, 0, 0, 1, i];
+        let link = format!("/sys/class/net/{name}");
+        let other = std::thread::spawn(move || {
+            let until = Instant::now() + Duration::from_secs(5);
+            // The crate has set its MAC once the link says one was set.
+            while Instant::now() < until {
+                if std::fs::read_to_string(format!("{link}/addr_assign_type"))
+                    .is_ok_and(|t| t.trim() == "3")
+                {
+                    ip(&["link", "set", &name, "address", "02:00:00:00:02:01"]);
+                    return;
+                }
+            }
+            panic!("the link never got a MAC");
+        });
+        // The addresses give the other program the time to write.
+        let config = (1..=200)
+            .map(|n| format!("10.73.1.{n}/24").parse().unwrap())
+            .fold(Config::new(&format!("nt-udev{i}")), Config::with_address)
+            .with_tap_mode(TapMode::Native)
+            .with_mac(mac);
+        let tap = Tap::create(&config).unwrap();
+        other.join().unwrap();
+        // One written after the creation is put right by `apply`.
+        tap.apply(&config).unwrap();
+        let held = ip(&["link", "show", &format!("nt-udev{i}")]);
+        assert!(held.contains(&format!("02:00:00:00:01:{i:02x}")), "{held}");
+    }
+}
+
+/// A systemd-resolved that was stopped leaves its folder, and is not one
+/// that runs.
+#[test]
+#[ignore = "changes the machine: run by `cargo xtask linux`"]
+fn a_stopped_systemd_resolved_is_not_supported() {
+    use nethertun::{Capability, supported};
+    if !in_container() || std::env::var_os("NETHERTUN_RESOLVED").is_none() {
+        return;
+    }
+    let systemctl = |verb: &str| {
+        let done = Command::new("systemctl")
+            .args([verb, "systemd-resolved"])
+            .status();
+        assert!(done.unwrap().success(), "{verb}");
+    };
+    assert!(supported(Capability::DisableLocalNames));
+    systemctl("stop");
+    let left = std::path::Path::new("/run/systemd/resolve").is_dir();
+    let stopped = supported(Capability::DisableLocalNames);
+    let made = Tun::create(&Config::new("nt-stop0").without_local_names()).map(drop);
+    let listed = nethertun::resolver::list().map(drop);
+    systemctl("start");
+    assert!(left && !stopped);
+    assert_eq!(made.unwrap_err().kind(), ErrorKind::Unsupported);
+    listed.unwrap();
+    assert!(supported(Capability::DisableLocalNames));
+}

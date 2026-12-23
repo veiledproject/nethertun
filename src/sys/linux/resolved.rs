@@ -21,7 +21,7 @@ use crate::resolver::{SystemResolvers, domain_text, unread};
 
 const RESOLVECTL: &str = "/usr/bin/resolvectl";
 
-/// The folder systemd-resolved makes while it runs: without it, the
+/// The folder systemd-resolved makes when it starts: without it, the
 /// system's lookups do not go through it, whether or not `resolvectl` is
 /// installed.
 const RUNS: &str = "/run/systemd/resolve";
@@ -29,6 +29,18 @@ const RUNS: &str = "/run/systemd/resolve";
 /// The most bytes of a line of `resolvectl` read, and the most items.
 const MAX_LINE: usize = 16 << 10;
 const MAX_ITEMS: usize = 256;
+
+/// The link systemd keeps in its folder of units while systemd-resolved is
+/// active. The folder [`RUNS`] outlives a stop.
+const UNITS: &str = "/run/systemd/units";
+const ACTIVE: &str = "/run/systemd/units/invocation:systemd-resolved.service";
+
+/// Returns whether systemd says that systemd-resolved is stopped. Where it
+/// keeps no units, or they cannot be read, it says nothing.
+fn stopped() -> bool {
+    std::path::Path::new(UNITS).is_dir()
+        && matches!(std::fs::symlink_metadata(ACTIVE), Err(e) if e.kind() == io::ErrorKind::NotFound)
+}
 
 /// Returns whether systemd-resolved runs, to ask, in this process's
 /// network namespace. It is told of a link by the index alone, which it
@@ -39,6 +51,7 @@ const MAX_ITEMS: usize = 256;
 pub(crate) fn runs() -> bool {
     std::path::Path::new(RESOLVECTL).is_file()
         && std::path::Path::new(RUNS).is_dir()
+        && !stopped()
         && super::netns::apart().is_ok_and(|apart| !apart)
         && super::netns::has_manager().unwrap_or(false)
 }
@@ -988,7 +1001,8 @@ const STUBS: [IpAddr; 2] = [
 /// file itself asks those, and systemd-resolved takes them up a moment after
 /// the file changes.
 pub(crate) fn system() -> io::Result<Vec<SystemResolvers>> {
-    let mut out = if runs() {
+    let runs = runs();
+    let mut out = if runs {
         links_servers(
             &resolvectl(&["dns".to_string()])?,
             &resolvectl(&["domain".to_string()])?,
@@ -997,7 +1011,7 @@ pub(crate) fn system() -> io::Result<Vec<SystemResolvers>> {
         Vec::new()
     };
     let mut servers = conf()?;
-    if runs() {
+    if runs {
         servers.retain(|s| !STUBS.contains(s) && !out.iter().any(|r| r.servers.contains(s)));
     }
     if !servers.is_empty() {

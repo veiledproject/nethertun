@@ -445,6 +445,8 @@ fn resolved(root: &Path) -> Result<bool, Box<dyn Error>> {
                 "another_network_namespace",
                 "a_service_that",
                 "local_names",
+                "a_stopped_systemd",
+                "a_mac_written_over",
                 "the_readme_table_tells_what_is_supported",
             ])
             .args(["--include-ignored", "--test-threads=1"])

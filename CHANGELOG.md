@@ -40,6 +40,10 @@ supported Rust is not counted as breaking.
 
 ### Fixed
 
+- Making a native TAP interface with a MAC on Linux no longer fails now and
+  then where udev gives the new link a MAC of its own at the same moment.
+- `supported` says that systemd-resolved does not run after it was stopped,
+  where making an interface that needs it failed.
 - `route::list()` names the interface and gateway of a route through a next
   hop object on Linux with `nexthop_compat_mode` off, where it gave
   interface 0.

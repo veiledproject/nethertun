@@ -2028,11 +2028,35 @@ impl Interface {
         }
     }
 
+    /// Reads what the system holds of the interface, once it has the MAC of
+    /// `config`. On Linux udev gives a new link a MAC of its own, once, where
+    /// the link has none that was set. It looks first and writes after, so it
+    /// can write over the one the crate set in between, which is set again.
+    fn state_with_mac(&self, config: &Config) -> std::io::Result<State> {
+        const TRIES: usize = 5;
+        let mut state = self.sys.state(tag_of(config))?;
+        for _ in 0..TRIES {
+            let Some(mac) = config.mac.filter(|m| {
+                cfg!(target_os = "linux")
+                    && self.kind == Kind::Tap
+                    && self.emulator.is_none()
+                    && state.mac.is_some_and(|s| s != *m)
+            }) else {
+                break;
+            };
+            self.sys.set_mac(mac)?;
+            let moved = state.moved.take();
+            state = self.sys.state(tag_of(config))?;
+            state.moved = state.moved.or(moved);
+        }
+        Ok(state)
+    }
+
     /// Reads what the system holds of the interface, and fails where it
     /// differs from `config`. An interface the system made anew for the
     /// change is the interface's from then on.
     fn check(&self, config: &Config) -> Result<()> {
-        let mut state = self.sys.state(tag_of(config)).map_err(|e| {
+        let mut state = self.state_with_mac(config).map_err(|e| {
             Error::system(format!("{}: reading what the system holds", self.name()), e)
         })?;
         follow(&self.live, state.moved.take());
