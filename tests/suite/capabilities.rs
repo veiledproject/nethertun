@@ -986,8 +986,11 @@ pub(crate) fn bind_socket() {
                     assert!(sent.is_err(), "{to}: it left by another interface");
                     NoRoute::Refused
                 };
-                let expected = if cfg!(target_os = "ios")
-                    || (cfg!(target_os = "macos") && handed())
+                let expected = if cfg!(any(
+                    target_os = "ios",
+                    target_os = "tvos",
+                    target_os = "visionos"
+                )) || (cfg!(target_os = "macos") && handed())
                     || (cfg!(any(target_os = "linux", target_os = "android")) && !to.contains(':'))
                 {
                     NoRoute::Enters

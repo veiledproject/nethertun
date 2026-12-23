@@ -299,9 +299,21 @@ fn reserve(
 /// A tunnel takes this route alone. A description being applied may
 /// still be incomplete, with a route whose address has just gone.
 fn tunnel_route(sys: &sys::Interface, route: &Route, add: bool) -> std::io::Result<()> {
-    #[cfg(any(target_os = "android", target_os = "macos", target_os = "ios"))]
+    #[cfg(any(
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "tvos",
+        target_os = "visionos"
+    ))]
     return sys.route_now(route, add);
-    #[cfg(not(any(target_os = "android", target_os = "macos", target_os = "ios")))]
+    #[cfg(not(any(
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "tvos",
+        target_os = "visionos"
+    )))]
     {
         let _ = (sys, route, add);
         Err(std::io::ErrorKind::Unsupported.into())
@@ -589,6 +601,16 @@ fn one_reserve_route(config: &Config, name: &str) -> Result<()> {
     Ok(())
 }
 
+/// Returns whether a TAP interface of `mode` is emulated over a TUN one, where
+/// `native` says whether the system can make one of its own.
+fn emulates(mode: TapMode, native: bool) -> bool {
+    match mode {
+        TapMode::Auto => !native,
+        TapMode::Native => false,
+        TapMode::Emulated => true,
+    }
+}
+
 /// Fails with [`ErrorKind::Unsupported`] where `route`, through an emulated
 /// TAP interface, names a table or is scoped: the emulator finds a
 /// packet's next hop among the interface's routes by its destination
@@ -738,9 +760,21 @@ impl Interface {
         // the interface: they change nothing once it goes, before its
         // device closes, and a packet tunnel's provider is told to clear
         // the settings the interface gave it.
-        #[cfg(any(target_os = "android", target_os = "ios", target_os = "macos"))]
+        #[cfg(any(
+            target_os = "android",
+            target_os = "ios",
+            target_os = "tvos",
+            target_os = "visionos",
+            target_os = "macos"
+        ))]
         let cleared = self.sys.close();
-        #[cfg(not(any(target_os = "android", target_os = "ios", target_os = "macos")))]
+        #[cfg(not(any(
+            target_os = "android",
+            target_os = "ios",
+            target_os = "tvos",
+            target_os = "visionos",
+            target_os = "macos"
+        )))]
         let cleared = Ok(());
         if again {
             return cleared.and(self.retry(&mut left));
@@ -931,19 +965,20 @@ impl Interface {
         reachable(config, &config.name)?;
         capable(config, None, &config.name)?;
         if system.is_some() {
-            #[cfg(any(target_os = "android", target_os = "macos", target_os = "ios"))]
+            #[cfg(any(
+                target_os = "android",
+                target_os = "macos",
+                target_os = "ios",
+                target_os = "tvos",
+                target_os = "visionos"
+            ))]
             sys::check_tunnel(config)
                 .map_err(|e| Error::system(format!("{}: its routes", config.name), e))?;
             one_reserve_route(config, &config.name)?;
         }
         // A tunnel the system handed the app carries IP alone.
         let native = sys::supported(crate::Capability::CreateNativeTap) && system.is_none();
-        let emulate = kind == Kind::Tap
-            && match config.tap_mode {
-                TapMode::Auto => !native,
-                TapMode::Native => false,
-                TapMode::Emulated => true,
-            };
+        let emulate = kind == Kind::Tap && emulates(config.tap_mode, native);
         if emulate {
             for r in &config.routes {
                 one_table(r, &|| format!("{}: the route {r}", config.name))?;
@@ -1346,7 +1381,13 @@ impl Interface {
         }
         // A route in reserve the tunnel could not take is refused now, not
         // once the system's route to its destination goes.
-        #[cfg(any(target_os = "android", target_os = "macos", target_os = "ios"))]
+        #[cfg(any(
+            target_os = "android",
+            target_os = "macos",
+            target_os = "ios",
+            target_os = "tvos",
+            target_os = "visionos"
+        ))]
         if self.system.is_some() {
             sys::check_tunnel(config)
                 .map_err(|e| Error::system(format!("{}: its routes", self.name()), e))?;
@@ -1511,12 +1552,24 @@ impl Interface {
 
     /// Returns the settings a change in progress has given the tunnel the
     /// system handed the app, where the interface is one.
-    #[cfg(any(target_os = "android", target_os = "macos", target_os = "ios"))]
+    #[cfg(any(
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "tvos",
+        target_os = "visionos"
+    ))]
     fn pending(&self) -> Pending {
         self.sys.pending()
     }
 
-    #[cfg(not(any(target_os = "android", target_os = "macos", target_os = "ios")))]
+    #[cfg(not(any(
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "tvos",
+        target_os = "visionos"
+    )))]
     #[expect(clippy::unused_self, reason = "only the systems that hand a tunnel")]
     fn pending(&self) -> Pending {
         None
@@ -1525,12 +1578,24 @@ impl Interface {
     /// Puts the MTU, addresses and resolvers of `settings` back as what a
     /// change in progress has given the tunnel the system handed the app,
     /// beside the routes it holds now.
-    #[cfg(any(target_os = "android", target_os = "macos", target_os = "ios"))]
+    #[cfg(any(
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "tvos",
+        target_os = "visionos"
+    ))]
     fn put_back(&self, settings: sys::handed::Settings) {
         self.sys.put_back(settings);
     }
 
-    #[cfg(not(any(target_os = "android", target_os = "macos", target_os = "ios")))]
+    #[cfg(not(any(
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "tvos",
+        target_os = "visionos"
+    )))]
     #[expect(clippy::unused_self, reason = "only the systems that hand a tunnel")]
     fn put_back(&self, (): ()) {}
 
@@ -2684,9 +2749,21 @@ struct Restore {
 
 /// The settings of a tunnel the system hands an app, as a change in
 /// progress has given them, where the interface is one.
-#[cfg(any(target_os = "android", target_os = "macos", target_os = "ios"))]
+#[cfg(any(
+    target_os = "android",
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "tvos",
+    target_os = "visionos"
+))]
 type Pending = Option<sys::handed::Settings>;
-#[cfg(not(any(target_os = "android", target_os = "macos", target_os = "ios")))]
+#[cfg(not(any(
+    target_os = "android",
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "tvos",
+    target_os = "visionos"
+)))]
 type Pending = Option<()>;
 
 impl Steps {

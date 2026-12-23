@@ -1,7 +1,7 @@
 //! The repository's checks, run as `cargo xtask <command>`:
 //!
 //! - `ci` checks the formatting, runs clippy with every warning denied,
-//!   for this system and for every target of [`TARGETS`], and for the
+//!   for this system and for every target of [`TARGETS`] and [`NEWER`], and for the
 //!   libraries of the apps of `tests/android` and `tests/ios`, runs the tests,
 //!   builds the documentation of each with its warnings denied, and builds
 //!   the crate with the oldest supported Rust for each, and checks that the
@@ -75,6 +75,10 @@ const TARGETS: &[&str] = &[
     // still builds and fails with `Unsupported`.
     "x86_64-unknown-freebsd",
 ];
+
+/// The targets `ci` checks with the current Rust alone, since the oldest
+/// supported one has no standard library for them.
+const NEWER: &[&str] = &["aarch64-apple-tvos", "aarch64-apple-visionos"];
 
 /// The library of each test app, a phone's or a Mac's, a crate of its own in `tests/`
 /// outside the workspace, and the target `ci` lints it for, one of
@@ -186,12 +190,14 @@ fn oldest(root: &Path) -> Result<String, Box<dyn Error>> {
         .ok_or_else(|| "Cargo.toml names no rust-version".into())
 }
 
-/// Returns the targets of [`TARGETS`] that `toolchain` (the current one
-/// where `None`) does not have, and says how to add them.
+/// Returns the targets of [`TARGETS`], and for the current toolchain, which is
+/// `None`, of [`NEWER`], that `toolchain` does not have, and says how to add them.
 fn missing(root: &Path, toolchain: Option<&str>) -> Vec<&'static str> {
     let here = installed(root, toolchain);
+    let newer = if toolchain.is_none() { NEWER } else { &[] };
     let missing: Vec<&str> = TARGETS
         .iter()
+        .chain(newer)
         .copied()
         .filter(|t| !here.iter().any(|i| i == t))
         .collect();
@@ -208,15 +214,15 @@ fn missing(root: &Path, toolchain: Option<&str>) -> Vec<&'static str> {
     missing
 }
 
-/// Installs the oldest supported Rust, and every target of [`TARGETS`] for
-/// it and for the current one.
+/// Installs the oldest supported Rust, every target of [`TARGETS`] for it and
+/// for the current one, and those of [`NEWER`] for the current one.
 fn targets(root: &Path) -> Result<bool, Box<dyn Error>> {
     let oldest = oldest(root)?;
-    let rustup = |args: &[&str]| -> Result<bool, Box<dyn Error>> {
+    let rustup = |args: &[&str], targets: &[&str]| -> Result<bool, Box<dyn Error>> {
         println!("rustup {}", args.join(" "));
         Ok(Command::new("rustup")
             .args(args)
-            .args(TARGETS)
+            .args(targets)
             .current_dir(root)
             .status()?
             .success())
@@ -229,8 +235,8 @@ fn targets(root: &Path) -> Result<bool, Box<dyn Error>> {
         .status()?
         .success();
     Ok(installed
-        && rustup(&["target", "add"])?
-        && rustup(&["target", "add", "--toolchain", &oldest])?)
+        && rustup(&["target", "add"], &[TARGETS, NEWER].concat())?
+        && rustup(&["target", "add", "--toolchain", &oldest], TARGETS)?)
 }
 
 fn ci(root: &Path, host: bool) -> Result<bool, Box<dyn Error>> {
@@ -255,7 +261,7 @@ fn ci(root: &Path, host: bool) -> Result<bool, Box<dyn Error>> {
     } else {
         installed(root, None)
     };
-    for target in TARGETS {
+    for target in TARGETS.iter().chain(NEWER) {
         if here.iter().any(|t| t == target) {
             let mut args = vec![
                 "clippy",
@@ -285,6 +291,7 @@ fn ci(root: &Path, host: bool) -> Result<bool, Box<dyn Error>> {
     docs.extend(
         TARGETS
             .iter()
+            .chain(NEWER)
             .filter(|t| here.iter().any(|i| i == *t))
             .map(|t| Some(*t)),
     );

@@ -47,7 +47,7 @@
 //! | macOS | runs as root, or is a Network Extension that gives [`setup`] its packet tunnel provider |
 //! | Windows | runs as an administrator, with [`wintun.dll`](mod@reference#wintundll) for TUN and emulated TAP, or [a driver](mod@reference#native-tap-interfaces) for native TAP |
 //! | Android | is a VPN app, and gives [`setup`] its `VpnService` |
-//! | iOS | is a packet tunnel provider, and gives itself to [`setup`] |
+//! | iOS, iPadOS, tvOS, visionOS | is a packet tunnel provider, and gives itself to [`setup`] |
 //!
 //! The rest of the program is the same everywhere. [`setup`] ignores what the
 //! system it runs on does not need.

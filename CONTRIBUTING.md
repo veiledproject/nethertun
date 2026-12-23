@@ -75,7 +75,8 @@ What `cargo xtask ci` checks:
 - a build with the oldest supported Rust, for each target.
 
 It fails where a target is not installed. The targets are listed in
-`xtask/src/main.rs`: one for each system the crate serves, and FreeBSD. The
+`xtask/src/main.rs`: one for each system the crate serves, and FreeBSD. Those
+of tvOS and visionOS are checked with the current Rust alone. The
 crate does not serve FreeBSD, but every type and function still builds
 there, and what needs the system fails with `Unsupported`.
 
@@ -205,7 +206,14 @@ needs a device in Developer Mode and a team of the Apple Developer Program:
 [`tests/ios/README.md`](tests/ios/README.md) says how to set them up.
 
 The simulator runs no packet tunnel, so only the tests that need no
-interface run there.
+interface run there. Those of iPadOS, tvOS and visionOS run the same tests:
+
+```sh
+CARGO_TARGET_AARCH64_APPLE_TVOS_SIM_RUNNER="xcrun simctl spawn <simulator>" cargo test --target aarch64-apple-tvos-sim --lib --test suite -- --test-threads=1
+```
+
+No test shows a real tunnel on tvOS or visionOS: its packets, routes and DNS
+servers, the memory the system leaves an extension, and a handover to the app.
 
 ## How the tests work
 

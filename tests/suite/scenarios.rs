@@ -14,7 +14,12 @@ use nethertun::{
 };
 use nethertun::{resolver, route, rule};
 
-#[cfg(any(target_os = "ios", target_os = "android"))]
+#[cfg(any(
+    target_os = "ios",
+    target_os = "tvos",
+    target_os = "visionos",
+    target_os = "android"
+))]
 #[cfg_attr(test, expect(dead_code, reason = "the app runs it, not the tests"))]
 pub(crate) mod network;
 
@@ -124,7 +129,13 @@ fn another_app(what: &str) -> bool {
 /// systems leave outside its tunnel, but for those bound to it, so there
 /// only another app's traffic shows where a route sends it.
 fn own_traffic_enters() -> bool {
-    !(handed() && cfg!(any(target_os = "ios", target_os = "macos")))
+    !(handed()
+        && cfg!(any(
+            target_os = "ios",
+            target_os = "tvos",
+            target_os = "visionos",
+            target_os = "macos"
+        )))
 }
 
 /// Returns whether the tunnel handed is the stand-in of `tests/tunnel.rs`,
@@ -647,7 +658,11 @@ fn leave() -> ! {
 fn account() -> String {
     if cfg!(windows) {
         std::env::var("USERNAME").unwrap()
-    } else if cfg!(target_os = "ios") {
+    } else if cfg!(any(
+        target_os = "ios",
+        target_os = "tvos",
+        target_os = "visionos"
+    )) {
         // The user of every app.
         "mobile".to_string()
     } else if cfg!(target_os = "macos") && handed() && !stand_in() {

@@ -940,6 +940,11 @@ into it.
 
 ### iOS and Network Extensions
 
+What this document says of iOS holds on iPadOS, tvOS from 17 and visionOS too.
+watchOS lets no app make a tunnel, and Nethertun does not serve it. The oldest
+supported Rust has no standard library for tvOS and visionOS, so build for
+those two with a newer one.
+
 - **One interface.** A packet tunnel provider holds one at a time.
 - **Waiting.** `Tun::create` and `apply` give the provider up to 5 s to take the
   settings, and the system up to 5 s more to show them. `close` and dropping the

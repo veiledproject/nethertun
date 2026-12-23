@@ -349,11 +349,14 @@ cargo run --example capabilities
 | macOS | A utun | A pair of `feth` interfaces | root, or a Network Extension |
 | Windows | A Wintun adapter | A `tap-windows6` adapter | An administrator, and `wintun.dll` or, for native TAP, the driver |
 | Android | The app's `VpnService` tunnel | None, so it is emulated | A VPN app the user allows |
-| iOS | The app's packet tunnel | None, so it is emulated | A Network Extension |
+| iOS, iPadOS | The app's packet tunnel | None, so it is emulated | A Network Extension |
+| tvOS, visionOS | The app's packet tunnel | None, so it is emulated | A Network Extension, and tvOS 17 or later |
 
 - **Windows.** Ship `wintun.dll` beside the program, or carry it in the
   binary and give it to `nethertun::setup`. A native TAP interface needs
   OpenVPN's driver instead, which `install_tap_driver` installs.
+- **iPadOS, tvOS and visionOS** support what
+  [Features by platform](#features-by-platform) lists under iOS.
 - **Android, iOS and Network Extensions.** The app gives `nethertun::setup` the tunnel the
   system handed it, once at its start. The rest of the code is the same.
 - **Linux services.** A service that does not run as root also needs a

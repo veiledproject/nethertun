@@ -442,6 +442,8 @@ fn check(name: &str) -> Result<()> {
     target_os = "android",
     target_os = "macos",
     target_os = "ios",
+    target_os = "tvos",
+    target_os = "visionos",
     windows
 ))]
 pub(crate) mod wire {

@@ -12,19 +12,30 @@ mod linux;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub(crate) use linux::*;
 
-#[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "tvos",
+    target_os = "visionos",
+    target_os = "android"
+))]
 pub(crate) mod handed;
 
-#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "tvos",
+    target_os = "visionos"
+))]
 pub(crate) mod apple;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
 pub(crate) use macos::*;
 
-#[cfg(target_os = "ios")]
+#[cfg(any(target_os = "ios", target_os = "tvos", target_os = "visionos"))]
 mod ios;
-#[cfg(target_os = "ios")]
+#[cfg(any(target_os = "ios", target_os = "tvos", target_os = "visionos"))]
 pub(crate) use ios::*;
 
 #[cfg(windows)]
@@ -37,6 +48,8 @@ pub(crate) use windows::*;
     target_os = "android",
     target_os = "macos",
     target_os = "ios",
+    target_os = "tvos",
+    target_os = "visionos",
     windows
 )))]
 mod unsupported;
@@ -45,6 +58,8 @@ mod unsupported;
     target_os = "android",
     target_os = "macos",
     target_os = "ios",
+    target_os = "tvos",
+    target_os = "visionos",
     windows
 )))]
 pub(crate) use unsupported::*;
@@ -53,7 +68,9 @@ pub(crate) use unsupported::*;
     target_os = "linux",
     target_os = "android",
     target_os = "macos",
-    target_os = "ios"
+    target_os = "ios",
+    target_os = "tvos",
+    target_os = "visionos"
 ))]
 pub(crate) mod wait;
 
@@ -64,7 +81,9 @@ pub(crate) mod command;
     target_os = "linux",
     target_os = "android",
     target_os = "macos",
-    target_os = "ios"
+    target_os = "ios",
+    target_os = "tvos",
+    target_os = "visionos"
 ))]
 pub(crate) mod fdpass;
 
@@ -72,7 +91,9 @@ pub(crate) mod fdpass;
     target_os = "linux",
     target_os = "android",
     target_os = "macos",
-    target_os = "ios"
+    target_os = "ios",
+    target_os = "tvos",
+    target_os = "visionos"
 ))]
 pub(crate) mod handover;
 #[cfg(windows)]
@@ -83,6 +104,8 @@ pub(crate) mod handover;
     target_os = "android",
     target_os = "macos",
     target_os = "ios",
+    target_os = "tvos",
+    target_os = "visionos",
     windows
 )))]
 #[path = "nohandover.rs"]
@@ -162,21 +185,30 @@ mod tests {
     }
 }
 
-#[cfg(any(target_os = "android", target_os = "ios"))]
+#[cfg(any(
+    target_os = "android",
+    target_os = "ios",
+    target_os = "tvos",
+    target_os = "visionos"
+))]
 pub(crate) mod poll;
 
 #[cfg(any(
     target_os = "linux",
     target_os = "android",
     target_os = "macos",
-    target_os = "ios"
+    target_os = "ios",
+    target_os = "tvos",
+    target_os = "visionos"
 ))]
 pub(crate) mod waker;
 #[cfg(not(any(
     target_os = "linux",
     target_os = "android",
     target_os = "macos",
-    target_os = "ios"
+    target_os = "ios",
+    target_os = "tvos",
+    target_os = "visionos"
 )))]
 #[path = "nowaker.rs"]
 pub(crate) mod waker;

@@ -8,7 +8,7 @@
 //! packet tunnel provider holds.
 
 #![cfg_attr(
-    target_os = "ios",
+    any(target_os = "ios", target_os = "tvos", target_os = "visionos"),
     expect(
         dead_code,
         reason = "what iOS lets no app do: make a utun, change routes"

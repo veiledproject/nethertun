@@ -14,6 +14,8 @@ Nethertun works in an app's Network Extension on macOS, inside its sandbox.
 
 ### Added
 
+- tvOS, from 17, and visionOS, in an app's packet tunnel, with the same
+  capabilities as iOS.
 - Scoped routes in a Network Extension's packet tunnel on macOS, so
   `ScopeRoutes` holds there too.
 - Handing the tunnel from a Network Extension on macOS to its app by name, in

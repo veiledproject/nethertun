@@ -130,7 +130,9 @@ pub struct Device {
         target_os = "linux",
         target_os = "android",
         target_os = "macos",
-        target_os = "ios"
+        target_os = "ios",
+        target_os = "tvos",
+        target_os = "visionos"
     ))]
     link: Option<std::os::unix::net::UnixStream>,
     /// The device's number among the waits of [`crate::notify`].
@@ -168,7 +170,9 @@ impl Device {
                 target_os = "linux",
                 target_os = "android",
                 target_os = "macos",
-                target_os = "ios"
+                target_os = "ios",
+                target_os = "tvos",
+                target_os = "visionos"
             ))]
             link: None,
             id: crate::notify::id(),
@@ -201,7 +205,9 @@ impl Device {
                 target_os = "linux",
                 target_os = "android",
                 target_os = "macos",
-                target_os = "ios"
+                target_os = "ios",
+                target_os = "tvos",
+                target_os = "visionos"
             ))]
             link: None,
             id: crate::notify::id(),
@@ -219,7 +225,9 @@ impl Device {
         target_os = "linux",
         target_os = "android",
         target_os = "macos",
-        target_os = "ios"
+        target_os = "ios",
+        target_os = "tvos",
+        target_os = "visionos"
     ))]
     pub(crate) fn with_link(mut self, link: std::os::unix::net::UnixStream) -> Device {
         self.link = Some(link);
@@ -771,6 +779,8 @@ impl Device {
             target_os = "android",
             target_os = "macos",
             target_os = "ios",
+            target_os = "tvos",
+            target_os = "visionos",
             windows
         )),
         expect(dead_code, reason = "only the systems with a handover")
@@ -835,7 +845,9 @@ impl Device {
         target_os = "linux",
         target_os = "android",
         target_os = "macos",
-        target_os = "ios"
+        target_os = "ios",
+        target_os = "tvos",
+        target_os = "visionos"
     ))]
     pub(crate) fn handover_parts(&self) -> Result<(std::os::fd::RawFd, u8)> {
         if self.emulator.is_some() {
@@ -861,13 +873,19 @@ impl Device {
             target_os = "linux",
             target_os = "android",
             target_os = "macos",
-            target_os = "ios"
+            target_os = "ios",
+            target_os = "tvos",
+            target_os = "visionos"
         )),
         expect(dead_code, reason = "Windows relays every handover")
     )]
     pub(crate) fn relayed_on_handover(&self) -> bool {
-        cfg!(any(target_os = "macos", target_os = "ios"))
-            || self.emulator.is_some()
+        cfg!(any(
+            target_os = "macos",
+            target_os = "ios",
+            target_os = "tvos",
+            target_os = "visionos"
+        )) || self.emulator.is_some()
             || self.mtus.is_some()
             || self.advertised.as_ref().is_some_and(|a| a.filters())
     }
@@ -1054,14 +1072,18 @@ impl Device {
             target_os = "linux",
             target_os = "android",
             target_os = "macos",
-            target_os = "ios"
+            target_os = "ios",
+            target_os = "tvos",
+            target_os = "visionos"
         )))]
         let _ = relay;
         #[cfg(any(
             target_os = "linux",
             target_os = "android",
             target_os = "macos",
-            target_os = "ios"
+            target_os = "ios",
+            target_os = "tvos",
+            target_os = "visionos"
         ))]
         loop {
             match self.inner.write(packet) {
@@ -1087,7 +1109,9 @@ impl Device {
             target_os = "linux",
             target_os = "android",
             target_os = "macos",
-            target_os = "ios"
+            target_os = "ios",
+            target_os = "tvos",
+            target_os = "visionos"
         )))]
         self.inner
             .write(packet)
@@ -1290,7 +1314,9 @@ impl std::os::fd::AsFd for Device {
             target_os = "linux",
             target_os = "android",
             target_os = "macos",
-            target_os = "ios"
+            target_os = "ios",
+            target_os = "tvos",
+            target_os = "visionos"
         ))]
         if let Some(w) = &self.waker {
             return w.as_fd();
@@ -1314,7 +1340,9 @@ impl std::os::fd::AsRawFd for Device {
     target_os = "linux",
     target_os = "android",
     target_os = "macos",
-    target_os = "ios"
+    target_os = "ios",
+    target_os = "tvos",
+    target_os = "visionos"
 ))]
 pub(crate) mod tests {
     use std::os::fd::OwnedFd;

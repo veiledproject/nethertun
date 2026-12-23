@@ -58,7 +58,9 @@ pub(crate) fn is_given(index: u32, resolvers: &Resolvers, tag: u8) -> bool {
         target_os = "linux",
         target_os = "android",
         target_os = "macos",
-        target_os = "ios"
+        target_os = "ios",
+        target_os = "tvos",
+        target_os = "visionos"
     )),
     expect(
         dead_code,

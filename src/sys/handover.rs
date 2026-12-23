@@ -33,7 +33,12 @@ use crate::handover::wire::{self, Channel, RELAYED};
 /// system's account in its place, which the helper would then open to
 /// everyone. `/var/db` is kept over a restart, and a socket left there is
 /// replaced as any that no helper holds the lock of.
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[cfg(not(any(
+    target_os = "android",
+    target_os = "ios",
+    target_os = "tvos",
+    target_os = "visionos"
+)))]
 const FOLDER: &str = if cfg!(target_os = "macos") {
     "/var/db/nethertun-handover"
 } else {
@@ -52,7 +57,12 @@ fn abstract_name(name: &str) -> Result<std::os::unix::net::SocketAddr> {
 /// on iOS and macOS, in the folder the setup gave. The path of an app group's folder leaves a socket's name 19 of the
 /// 103 bytes a socket's path may have, so the file is named by the FNV-1a
 /// hash of `name`, 16 bytes.
-#[cfg(any(target_os = "ios", target_os = "macos"))]
+#[cfg(any(
+    target_os = "ios",
+    target_os = "tvos",
+    target_os = "visionos",
+    target_os = "macos"
+))]
 fn named_path(name: &str) -> Result<PathBuf> {
     let folder = crate::setup::handover_folder().ok_or_else(|| {
         Error::new(
@@ -104,14 +114,19 @@ impl Listener {
                 uid,
             })
         }
-        #[cfg(target_os = "ios")]
+        #[cfg(any(target_os = "ios", target_os = "tvos", target_os = "visionos"))]
         return Listener::new(&named_path(name)?, account);
         // An app's sandbox keeps it out of the system's folder.
         #[cfg(target_os = "macos")]
         if crate::sys::shut_out() {
             return Listener::new(&named_path(name)?, account);
         }
-        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        #[cfg(not(any(
+            target_os = "android",
+            target_os = "ios",
+            target_os = "tvos",
+            target_os = "visionos"
+        )))]
         {
             use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
             match std::fs::DirBuilder::new().mode(0o755).create(FOLDER) {
@@ -767,7 +782,12 @@ fn relay_pair() -> std::io::Result<(UnixDatagram, UnixDatagram)> {
 /// folder of the system's account that no one else may write: whoever
 /// else made it, or may write it, could listen there in the helper's
 /// place. A link in its place is not followed.
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[cfg(not(any(
+    target_os = "android",
+    target_os = "ios",
+    target_os = "tvos",
+    target_os = "visionos"
+)))]
 fn named_folder() -> Result<std::fs::File> {
     let refused = || {
         Error::new(
@@ -793,8 +813,16 @@ fn named_folder() -> Result<std::fs::File> {
 /// Returns whether the folder at `path` is `folder`, opened before, and
 /// no link.
 #[cfg(any(
-    not(any(target_os = "android", target_os = "ios")),
-    all(test, target_os = "ios")
+    not(any(
+        target_os = "android",
+        target_os = "ios",
+        target_os = "tvos",
+        target_os = "visionos"
+    )),
+    all(
+        test,
+        any(target_os = "ios", target_os = "tvos", target_os = "visionos")
+    )
 ))]
 fn same_folder(folder: &std::fs::File, path: &Path) -> bool {
     match (folder.metadata(), std::fs::symlink_metadata(path)) {
@@ -870,13 +898,18 @@ pub(crate) fn receive_named(name: &str, timeout: Duration) -> Result<Device> {
         }
         take(&stream, end)
     }
-    #[cfg(target_os = "ios")]
+    #[cfg(any(target_os = "ios", target_os = "tvos", target_os = "visionos"))]
     return receive(&named_path(name)?, timeout);
     #[cfg(target_os = "macos")]
     if crate::sys::shut_out() {
         return receive(&named_path(name)?, timeout);
     }
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(any(
+        target_os = "android",
+        target_os = "ios",
+        target_os = "tvos",
+        target_os = "visionos"
+    )))]
     {
         let end = crate::deadline(timeout);
         // A folder another account made or may write holds no helper's
@@ -1132,7 +1165,11 @@ mod tests {
     /// too long a path for a socket's.
     #[cfg(not(target_os = "android"))]
     fn temporary() -> PathBuf {
-        if cfg!(target_os = "ios") {
+        if cfg!(any(
+            target_os = "ios",
+            target_os = "tvos",
+            target_os = "visionos"
+        )) {
             PathBuf::from("/private/tmp")
         } else {
             std::env::temp_dir()
@@ -1287,7 +1324,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    #[cfg(target_os = "ios")]
+    #[cfg(any(target_os = "ios", target_os = "tvos", target_os = "visionos"))]
     #[test]
     fn a_handover_by_name_meets_in_the_folder_the_setup_gave() {
         let me = crate::sys::fdpass::euid().to_string();
@@ -1311,7 +1348,12 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(any(
+        target_os = "android",
+        target_os = "ios",
+        target_os = "tvos",
+        target_os = "visionos"
+    )))]
     #[test]
     fn a_handover_by_name_takes_only_the_systems_own_folder() {
         // The folder is there only once a helper with the system's rights

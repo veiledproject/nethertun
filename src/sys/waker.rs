@@ -209,7 +209,12 @@ mod imp {
     pub(super) fn settle(_poll: RawFd) {}
 }
 
-#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "tvos",
+    target_os = "visionos"
+))]
 mod imp {
     use super::{AsRawFd, FromRawFd, OwnedFd, RawFd, c_int, io};
 
@@ -376,7 +381,12 @@ impl Waker {
     }
 
     /// Returns a waker of the TUN device `device`.
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "tvos",
+        target_os = "visionos"
+    ))]
     pub(crate) fn new(device: RawFd) -> io::Result<Waker> {
         let (poll, clear, wake) = imp::make(device)?;
         Ok(Waker { poll, clear, wake })
@@ -440,7 +450,12 @@ impl Waker {
     /// Fails while the system refuses it: the device's packets cannot wake
     /// the task.
     #[cfg_attr(
-        any(target_os = "macos", target_os = "ios"),
+        any(
+            target_os = "macos",
+            target_os = "ios",
+            target_os = "tvos",
+            target_os = "visionos"
+        ),
         expect(
             clippy::unused_self,
             clippy::unnecessary_wraps,

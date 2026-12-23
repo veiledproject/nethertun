@@ -36,7 +36,7 @@ Making an interface or changing the system's routes needs rights:
 | Linux | `CAP_NET_ADMIN`, which root holds |
 | macOS | root, or to be a Network Extension (see [Phones](#phones)) |
 | Windows | An administrator |
-| Android, iOS | To be a VPN app: the system makes the tunnel (see [Phones](#phones)) |
+| Android, iOS, iPadOS, tvOS, visionOS | To be a VPN app: the system makes the tunnel (see [Phones](#phones)) |
 
 On Linux, a service that does not run as root also needs the folder
 `/run/nethertun` for itself. systemd makes it with
@@ -771,8 +771,8 @@ description a tag, as the example does, and the next run removes it.
 
 ## Phones
 
-On Android and iOS an app makes no interface itself: the system makes a
-tunnel for an app that is a VPN. The app gives the setup what the system
+On Android, iOS, iPadOS, tvOS and visionOS an app makes no interface itself:
+the system makes a tunnel for an app that is a VPN. The app gives the setup what the system
 handed it, once, and the rest is the same as on any system:
 
 ```rust,no_run

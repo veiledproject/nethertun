@@ -39,7 +39,16 @@ pub(crate) enum Source {
     Raw(Raw),
     /// A time, for what the system tells of no other way.
     #[cfg_attr(
-        all(unix, not(any(target_os = "android", target_os = "ios")), not(test)),
+        all(
+            unix,
+            not(any(
+                target_os = "android",
+                target_os = "ios",
+                target_os = "tvos",
+                target_os = "visionos"
+            )),
+            not(test)
+        ),
         expect(
             dead_code,
             reason = "Windows waits on a TAP adapter while it restarts, and a phone on a watch that compares"

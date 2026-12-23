@@ -19,7 +19,13 @@ pub(crate) struct Settings {
 impl Settings {
     /// Returns the settings of a description.
     #[cfg_attr(
-        not(any(target_os = "android", target_os = "ios", target_os = "macos")),
+        not(any(
+            target_os = "android",
+            target_os = "ios",
+            target_os = "tvos",
+            target_os = "visionos",
+            target_os = "macos"
+        )),
         expect(dead_code, reason = "only the systems that hand a tunnel")
     )]
     pub(crate) fn of(config: &crate::Config) -> Settings {
@@ -80,7 +86,13 @@ impl Settings {
     /// handed tunnel only where it is told, but where `bare` says that the
     /// description orders that route.
     #[cfg_attr(
-        not(any(target_os = "android", target_os = "ios", target_os = "macos")),
+        not(any(
+            target_os = "android",
+            target_os = "ios",
+            target_os = "tvos",
+            target_os = "visionos",
+            target_os = "macos"
+        )),
         expect(dead_code, reason = "only the systems that hand a tunnel")
     )]
     pub(crate) fn routed(&self) -> Vec<Route> {
@@ -110,7 +122,13 @@ impl Settings {
     /// say. The routes keep the order they had before where they still
     /// are, so that settings put back as they were compare as equal.
     #[cfg_attr(
-        not(any(target_os = "android", target_os = "ios", target_os = "macos")),
+        not(any(
+            target_os = "android",
+            target_os = "ios",
+            target_os = "tvos",
+            target_os = "visionos",
+            target_os = "macos"
+        )),
         expect(dead_code, reason = "only the systems that hand a tunnel")
     )]
     pub(crate) fn put_back(&mut self, before: Settings) {

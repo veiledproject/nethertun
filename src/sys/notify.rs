@@ -38,7 +38,9 @@ pub(crate) const MAX_RAW: usize = 255;
     target_os = "linux",
     target_os = "android",
     target_os = "macos",
-    target_os = "ios"
+    target_os = "ios",
+    target_os = "tvos",
+    target_os = "visionos"
 ))]
 mod imp {
     use std::ffi::{c_int, c_short};
@@ -317,6 +319,8 @@ mod imp {
     target_os = "android",
     target_os = "macos",
     target_os = "ios",
+    target_os = "tvos",
+    target_os = "visionos",
     windows
 )))]
 mod imp {

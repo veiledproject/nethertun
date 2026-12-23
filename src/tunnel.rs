@@ -38,7 +38,12 @@ impl Drop for Held {
         match self.0 {
             #[cfg(target_os = "android")]
             Some(Handed::Android { vm, service }) => crate::sys::release_service(vm, service),
-            #[cfg(any(target_os = "ios", target_os = "macos"))]
+            #[cfg(any(
+                target_os = "ios",
+                target_os = "tvos",
+                target_os = "visionos",
+                target_os = "macos"
+            ))]
             // SAFETY: `SystemTunnel::apple` retained the provider for this
             // `Held` alone, which releases it once, here.
             Some(Handed::Apple { provider, .. }) => unsafe {
@@ -163,8 +168,13 @@ impl SystemTunnel {
     /// of the call.
     pub unsafe fn apple(provider: *mut c_void) -> SystemTunnel {
         let provider = provider as usize;
+        #[cfg(any(
+            target_os = "ios",
+            target_os = "tvos",
+            target_os = "visionos",
+            target_os = "macos"
+        ))]
         // SAFETY: the provider is live for the call, as the caller promises.
-        #[cfg(any(target_os = "ios", target_os = "macos"))]
         unsafe {
             crate::sys::retain_provider(provider);
         }
@@ -172,7 +182,13 @@ impl SystemTunnel {
             provider,
             remote: IpAddr::from([127, 0, 0, 1]),
         };
-        let held = cfg!(any(target_os = "ios", target_os = "macos")).then_some(handed);
+        let held = cfg!(any(
+            target_os = "ios",
+            target_os = "tvos",
+            target_os = "visionos",
+            target_os = "macos"
+        ))
+        .then_some(handed);
         SystemTunnel(handed, Arc::new(Held(held)))
     }
 

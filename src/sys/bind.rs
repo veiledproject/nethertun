@@ -22,7 +22,9 @@ use std::io;
     target_os = "linux",
     target_os = "android",
     target_os = "macos",
-    target_os = "ios"
+    target_os = "ios",
+    target_os = "tvos",
+    target_os = "visionos"
 ))]
 use std::ffi::{c_int, c_void};
 
@@ -33,7 +35,12 @@ unsafe extern "C" {
     -> c_int;
 }
 
-#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "tvos",
+    target_os = "visionos"
+))]
 unsafe extern "C" {
     fn setsockopt(fd: c_int, level: c_int, name: c_int, value: *const c_void, len: u32) -> c_int;
     fn getsockopt(fd: c_int, level: c_int, name: c_int, value: *mut c_void, len: *mut u32)
@@ -58,15 +65,40 @@ const SO_DOMAIN: c_int = 39;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 const AF_INET6_LINUX: c_int = 10;
 
-#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "tvos",
+    target_os = "visionos"
+))]
 const IPPROTO_IP: c_int = 0;
-#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "tvos",
+    target_os = "visionos"
+))]
 const IPPROTO_IPV6: c_int = 41;
-#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "tvos",
+    target_os = "visionos"
+))]
 const IP_BOUND_IF: c_int = 25;
-#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "tvos",
+    target_os = "visionos"
+))]
 const IPV6_BOUND_IF: c_int = 125;
-#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "tvos",
+    target_os = "visionos"
+))]
 const AF_INET6_MACOS: u8 = 30;
 
 #[cfg(windows)]
@@ -93,7 +125,9 @@ const FAMILY_AT: usize = 76;
     target_os = "linux",
     target_os = "android",
     target_os = "macos",
-    target_os = "ios"
+    target_os = "ios",
+    target_os = "tvos",
+    target_os = "visionos"
 ))]
 fn set_int(fd: c_int, level: c_int, name: c_int, value: c_int) -> io::Result<()> {
     let len = u32::try_from(size_of::<c_int>()).unwrap_or(4);
@@ -212,7 +246,12 @@ pub(crate) fn to_index(fd: c_int, index: u32) -> io::Result<()> {
 }
 
 /// Returns whether the socket `fd` is of IPv6.
-#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "tvos",
+    target_os = "visionos"
+))]
 pub(crate) fn is_ipv6(fd: i64) -> io::Result<bool> {
     let fd = c_int::try_from(fd).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
     let mut address = [0u8; 128];
@@ -227,7 +266,12 @@ pub(crate) fn is_ipv6(fd: i64) -> io::Result<bool> {
 }
 
 /// Binds the socket `fd` to interface `index`, by its family.
-#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "tvos",
+    target_os = "visionos"
+))]
 pub(crate) fn bind(fd: i64, index: u32) -> io::Result<()> {
     let v6 = is_ipv6(fd)?;
     let fd = c_int::try_from(fd).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
@@ -320,6 +364,8 @@ pub(crate) fn bind(fd: i64, index: u32) -> io::Result<()> {
     target_os = "android",
     target_os = "macos",
     target_os = "ios",
+    target_os = "tvos",
+    target_os = "visionos",
     windows
 )))]
 pub(crate) fn is_ipv6(_: i64) -> io::Result<bool> {
@@ -331,6 +377,8 @@ pub(crate) fn is_ipv6(_: i64) -> io::Result<bool> {
     target_os = "android",
     target_os = "macos",
     target_os = "ios",
+    target_os = "tvos",
+    target_os = "visionos",
     windows
 )))]
 pub(crate) fn bind(_: i64, _: u32) -> io::Result<()> {

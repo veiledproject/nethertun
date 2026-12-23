@@ -328,7 +328,12 @@ pub(crate) fn tunnel() -> Option<SystemTunnel> {
 }
 
 /// Returns the folder of the handovers by name that [`setup`] gave.
-#[cfg(any(target_os = "ios", target_os = "macos"))]
+#[cfg(any(
+    target_os = "ios",
+    target_os = "tvos",
+    target_os = "visionos",
+    target_os = "macos"
+))]
 pub(crate) fn handover_folder() -> Option<PathBuf> {
     HANDOVER_FOLDER
         .lock()
@@ -340,7 +345,12 @@ pub(crate) fn handover_folder() -> Option<PathBuf> {
 fn applies(tunnel: &SystemTunnel) -> bool {
     match tunnel.0 {
         Handed::Android { .. } => cfg!(target_os = "android"),
-        Handed::Apple { .. } => cfg!(any(target_os = "ios", target_os = "macos")),
+        Handed::Apple { .. } => cfg!(any(
+            target_os = "ios",
+            target_os = "tvos",
+            target_os = "visionos",
+            target_os = "macos"
+        )),
     }
 }
 
@@ -358,7 +368,12 @@ mod tests {
         assert_eq!(applies(&android), cfg!(target_os = "android"));
         assert_eq!(
             applies(&apple),
-            cfg!(any(target_os = "ios", target_os = "macos"))
+            cfg!(any(
+                target_os = "ios",
+                target_os = "tvos",
+                target_os = "visionos",
+                target_os = "macos"
+            ))
         );
     }
 
@@ -370,7 +385,12 @@ mod tests {
         });
         // Tested on the decision alone: the crate's other tests make
         // interfaces, which a tunnel held by the process would change.
-        let apple_here = cfg!(any(target_os = "ios", target_os = "macos"));
+        let apple_here = cfg!(any(
+            target_os = "ios",
+            target_os = "tvos",
+            target_os = "visionos",
+            target_os = "macos"
+        ));
         let held = next(Tunnel::Give(apple), None);
         assert_eq!(held.is_some(), apple_here);
         assert_eq!(next(Tunnel::Keep, held.clone()).is_some(), apple_here);
