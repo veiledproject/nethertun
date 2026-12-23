@@ -94,10 +94,12 @@ entry in the changelog, and a package that omits `publish` or sets it to
 cargo xtask linux
 ```
 
-It needs no more than Docker, and runs in two containers without a network:
+It needs no more than Docker, and runs in three containers without a network:
 
 1. One that may make interfaces runs clippy, every test and every example.
-2. One whose first process is systemd, with systemd-resolved, runs the tests
+2. An ordinary one, whose `/proc/sys` is read-only, runs the tests of what
+   still works there.
+3. One whose first process is systemd, with systemd-resolved, runs the tests
    of resolvers, network namespaces, services and the README's table again.
 
 The build stays in the Docker volume `nethertun-linux-target`. To run two

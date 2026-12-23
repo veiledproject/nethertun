@@ -1390,6 +1390,93 @@ fn removing_the_first_address_of_a_network_leaves_the_others() {
     assert_eq!(promoted.trim(), "0");
 }
 
+/// Returns whether the test runs in an ordinary container, whose
+/// `/proc/sys` is read-only, and says so where it does not.
+fn in_ordinary_container() -> bool {
+    let ok = std::env::var_os("NETHERTUN_READ_ONLY_SETTINGS").is_some();
+    if !ok {
+        eprintln!("skipped: runs only in the ordinary container of `cargo xtask linux`");
+    }
+    ok
+}
+
+#[test]
+#[ignore = "changes the machine: run by `cargo xtask linux`"]
+fn an_ordinary_container_gives_a_lone_address_back() {
+    if !in_ordinary_container() {
+        return;
+    }
+    let first: nethertun::Prefix = "10.77.0.1/24".parse().unwrap();
+    let bare = Config::new("nt-plain0");
+    let tun = Tun::create(&bare.clone().with_address(first)).unwrap();
+    tun.apply(&bare).unwrap();
+    assert!(!ip(&["-4", "address", "show", "dev", "nt-plain0"]).contains("10.77.0.1"));
+    // One that others would go with stays, and the description with it.
+    let second = "10.77.0.2/24".parse().unwrap();
+    let both = bare.clone().with_address(first).with_address(second);
+    tun.apply(&both).unwrap();
+    tun.apply(&bare.clone().with_address(second)).unwrap_err();
+    let held = ip(&["-4", "address", "show", "dev", "nt-plain0"]);
+    assert!(
+        held.contains("10.77.0.1/24") && held.contains("10.77.0.2/24"),
+        "{held}"
+    );
+    assert_eq!(tun.config(), both);
+}
+
+#[test]
+#[ignore = "changes the machine: run by `cargo xtask linux`"]
+fn routes_through_next_hop_objects_name_their_interface() {
+    if !in_container() {
+        return;
+    }
+    let mode = "/proc/sys/net/ipv4/nexthop_compat_mode";
+    ip(&["link", "add", "nt-hop0", "type", "dummy"]);
+    ip(&["address", "add", "10.77.0.2/24", "dev", "nt-hop0"]);
+    ip(&["link", "set", "nt-hop0", "up"]);
+    for id in ["7", "8"] {
+        let via = format!("10.77.0.{id}");
+        ip(&["nexthop", "add", "id", id, "via", &via, "dev", "nt-hop0"]);
+    }
+    ip(&["nexthop", "add", "id", "9", "group", "7/8"]);
+    ip(&["route", "add", "10.90.0.0/16", "nhid", "7"]);
+    ip(&["route", "add", "10.91.0.0/16", "nhid", "9"]);
+    let before = setting(mode);
+    let read = |compat: &str| {
+        std::fs::write(mode, compat).unwrap();
+        let mut all: Vec<_> = route::list()
+            .unwrap()
+            .into_iter()
+            .filter(|r| {
+                let to = r.route.destination().to_string();
+                to == "10.90.0.0/16" || to == "10.91.0.0/16"
+            })
+            .map(|r| {
+                (
+                    r.route.destination(),
+                    r.interface,
+                    r.index,
+                    r.route.gateway(),
+                )
+            })
+            .collect();
+        all.sort();
+        all
+    };
+    let (whole, alone) = (read("1"), read("0"));
+    std::fs::write(mode, before).unwrap();
+    let index = index_of("nt-hop0");
+    ip(&["link", "del", "nt-hop0"]);
+    assert_eq!(whole.len(), 3, "{whole:?}");
+    assert!(
+        whole
+            .iter()
+            .all(|(_, name, i, gateway)| name == "nt-hop0" && *i == index && gateway.is_some()),
+        "{whole:?}"
+    );
+    assert_eq!(whole, alone);
+}
+
 /// Returns the index of interface `name`.
 fn index_of(name: &str) -> u32 {
     system::interfaces()

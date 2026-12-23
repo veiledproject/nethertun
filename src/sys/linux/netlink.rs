@@ -155,6 +155,19 @@ const RTAX_MTU: u16 = 2;
 const RTA_TABLE: u16 = 15;
 /// A next hop of another family, its family and its address.
 const RTA_VIA: u16 = 18;
+/// The next hop object a route goes through, by its number.
+const RTA_NH_ID: u16 = 30;
+/// A next hop object, and the question for all of them.
+const RTM_NEWNEXTHOP: u16 = 104;
+const RTM_GETNEXTHOP: u16 = 106;
+/// The attributes of a next hop object: its number; the members of a
+/// group, each a `struct nexthop_grp`; that it drops what it is given; its
+/// interface's index; and its gateway.
+const NHA_ID: u16 = 1;
+const NHA_GROUP: u16 = 2;
+const NHA_BLACKHOLE: u16 = 4;
+const NHA_OIF: u16 = 5;
+const NHA_GATEWAY: u16 = 6;
 const IFLA_ADDRESS: u16 = 1;
 const IFLA_MTU: u16 = 4;
 const IFLA_IFNAME: u16 = 3;
@@ -181,6 +194,9 @@ const ARPHRD_NONE: u16 = 0xfffe;
 /// The most interfaces read: a system with more fails to list them, as a
 /// listing cut short would tell the others as gone.
 const MAX_LINKS: usize = 65_536;
+/// The most next hops that routes through next hop objects are given: a
+/// group may have thousands, and any number of routes name it.
+const MAX_OBJECT_HOPS: usize = 1 << 20;
 /// The most next hops of one route asked away.
 const MAX_HOPS: usize = 256;
 const AF_INET: u8 = 2;
@@ -645,6 +661,16 @@ fn is_first(rows: &[(u16, Vec<u8>)], index: u32, removed: Prefix) -> bool {
             .any(|(p, secondary, _)| p == removed && !secondary)
 }
 
+/// Returns whether no other IPv4 address of interface `index` is in the
+/// network of `removed`, by `rows`, the dumped addresses.
+fn is_alone(rows: &[(u16, Vec<u8>)], index: u32, removed: Prefix) -> bool {
+    !rows
+        .iter()
+        .filter(|(kind, _)| *kind == RTM_NEWADDR)
+        .filter_map(|(_, b)| address_row(b, index))
+        .any(|(p, _, _)| p != removed && p.network() == removed.network())
+}
+
 /// Returns the protocol number that marks the address `address` of
 /// interface `index` among `rows`, the dumped addresses, where it is there
 /// with one.
@@ -1003,10 +1029,16 @@ pub(crate) mod promotion {
 
     /// Runs `remove`, the removal of an address of interface `name`, with
     /// the interface's `promote_secondaries` on, and puts it back.
+    ///
+    /// The setting may be one the process cannot write, as in a container
+    /// whose `/proc/sys` is read-only. Where the address is the only one of
+    /// its network, `alone`, it goes without: no other is there to go with
+    /// it.
     #[cfg(target_os = "linux")]
     pub(crate) fn during(
         index: u32,
         name: &str,
+        alone: bool,
         remove: impl FnOnce() -> io::Result<()>,
     ) -> io::Result<()> {
         let on = |path: &str| super::super::read_small(path).is_ok_and(|v| v.trim() != "0");
@@ -1026,8 +1058,12 @@ pub(crate) mod promotion {
         crate::sys::ledger::replace(&record, line.as_bytes())?;
         if let Err(e) = super::super::write_setting(&setting(name), "1") {
             let _ = put_back(name, before);
-            let _ = crate::sys::ledger::remove_file(&record);
-            return Err(e);
+            crate::sys::ledger::remove_file(&record)?;
+            return if alone && super::super::unwritable(&e) {
+                remove()
+            } else {
+                Err(e)
+            };
         }
         let removed = remove();
         let back = put_back(name, before).and_then(|()| crate::sys::ledger::remove_file(&record));
@@ -1038,6 +1074,7 @@ pub(crate) mod promotion {
     pub(crate) fn during(
         _index: u32,
         _name: &str,
+        _alone: bool,
         remove: impl FnOnce() -> io::Result<()>,
     ) -> io::Result<()> {
         remove()
@@ -1206,7 +1243,98 @@ struct Dumped1 {
     mtu: Option<u32>,
     /// Each next hop: its interface's index, its gateway, and whether the
     /// gateway is taken as on the link. A route of one hop has one.
-    hops: Vec<(u32, Option<IpAddr>, bool)>,
+    hops: Vec<Hop>,
+    /// The next hop object whose next hops the route takes, where the
+    /// kernel names the object alone, as it does with the setting
+    /// `net.ipv4.nexthop_compat_mode` off. The route has no `hops` until
+    /// [`through_objects`] gives it the object's.
+    object: Option<u32>,
+}
+
+/// A next hop: its interface's index, its gateway, and whether the gateway
+/// is taken as on the link.
+type Hop = (u32, Option<IpAddr>, bool);
+
+/// A next hop object.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum NextHop {
+    /// One next hop.
+    One(Hop),
+    /// The numbers of a group's members.
+    Group(Vec<u32>),
+    /// One that drops what it is given.
+    Blackhole,
+}
+
+/// Reads the body of one `RTM_NEWNEXTHOP` of a dump: the object's number
+/// and the object.
+fn next_hop(b: &[u8]) -> Option<(u32, NextHop)> {
+    if b.len() < 8 {
+        return None;
+    }
+    let attrs = attributes(b, 8);
+    let id = find(&attrs, NHA_ID).and_then(|v| u32_at(v, 0))?;
+    if let Some(members) = find(&attrs, NHA_GROUP) {
+        // `struct nexthop_grp`: a member's number, then its weight.
+        let members = members
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .filter_map(|m| u32_at(m, 0));
+        return Some((id, NextHop::Group(members.collect())));
+    }
+    if find(&attrs, NHA_BLACKHOLE).is_some() {
+        return Some((id, NextHop::Blackhole));
+    }
+    let index = find(&attrs, NHA_OIF).and_then(|v| u32_at(v, 0))?;
+    let onlink = u32_at(b, 4).is_some_and(|f| f & RTNH_F_ONLINK != 0);
+    let gateway = find(&attrs, NHA_GATEWAY).and_then(address);
+    Some((id, NextHop::One((index, gateway, onlink))))
+}
+
+/// Gives each of `routes` that goes through a next hop object the next hops
+/// of its object among `objects`. A route through one that drops what it is
+/// given is no unicast route.
+///
+/// # Errors
+///
+/// Fails with [`io::ErrorKind::Interrupted`] where an object is not among
+/// them, as when it went between the two dumps, and where the routes would
+/// have more than [`MAX_OBJECT_HOPS`] next hops.
+fn through_objects(routes: &mut [Dumped1], objects: &BTreeMap<u32, NextHop>) -> io::Result<()> {
+    let missing = |id: u32| {
+        io::Error::new(
+            io::ErrorKind::Interrupted,
+            format!("the kernel shows no next hop object {id}, which a route names"),
+        )
+    };
+    let mut total = 0usize;
+    for r in routes {
+        let Some(id) = r.object else { continue };
+        let mut hops = Vec::new();
+        match objects.get(&id).ok_or_else(|| missing(id))? {
+            NextHop::One(hop) => hops.push(*hop),
+            NextHop::Blackhole => {}
+            NextHop::Group(members) => {
+                total = total.saturating_add(members.len());
+                if total > MAX_OBJECT_HOPS {
+                    return Err(io::Error::other(format!(
+                        "the routes through next hop objects have more than {MAX_OBJECT_HOPS} next hops"
+                    )));
+                }
+                for m in members {
+                    // A group holds no group, and one that drops what it is
+                    // given is alone in its own.
+                    if let NextHop::One(hop) = objects.get(m).ok_or_else(|| missing(*m))? {
+                        hops.push(*hop);
+                    }
+                }
+            }
+        }
+        r.unicast &= !hops.is_empty();
+        r.hops = hops;
+    }
+    Ok(())
 }
 
 impl Dumped1 {
@@ -1305,6 +1433,11 @@ fn route(b: &[u8]) -> Option<Dumped1> {
     let oif = find(&attrs, RTA_OIF)
         .and_then(|v| u32_at(v, 0))
         .unwrap_or(0);
+    // The kernel names the object beside the next hops too, unless told not
+    // to: only a route without them needs it.
+    let object = find(&attrs, RTA_NH_ID)
+        .and_then(|v| u32_at(v, 0))
+        .filter(|id| *id != 0 && oif == 0 && find(&attrs, RTA_MULTIPATH).is_none());
     let mut hops = Vec::new();
     if let Some(mut rest) = find(&attrs, RTA_MULTIPATH) {
         // Each next hop: `struct rtnexthop`, its length, flags, hops and
@@ -1319,7 +1452,7 @@ fn route(b: &[u8]) -> Option<Dumped1> {
             hops.push((index, gateway(&attributes(&rest[..len], 8)), onlink));
             rest = rest.get((len + 3) & !3..).unwrap_or_default();
         }
-    } else {
+    } else if object.is_none() {
         let onlink = u32_at(b, 8).is_some_and(|f| f & RTNH_F_ONLINK != 0);
         hops.push((oif, gateway(&attrs), onlink));
     }
@@ -1331,6 +1464,7 @@ fn route(b: &[u8]) -> Option<Dumped1> {
         metric,
         mtu,
         hops,
+        object,
     })
 }
 
@@ -1658,7 +1792,8 @@ impl Netlink {
     /// at it, so that none removes an address under another's setting put
     /// back, and the setting as it was is recorded before it is changed,
     /// so that the next removal, or the next run with a tag, puts back
-    /// what a process killed part way left.
+    /// what a process killed part way left. Where the setting cannot be
+    /// written, an address with no other of its network goes without it.
     pub(crate) fn remove_address(&mut self, index: u32, address: Prefix) -> io::Result<()> {
         let body = address_body(index, address);
         let delete = |n: &mut Netlink| match n.request(RTM_DELADDR, 0, &body) {
@@ -1678,7 +1813,8 @@ impl Netlink {
             .names()?
             .remove(&index)
             .ok_or_else(|| io::Error::from_raw_os_error(ENODEV))?;
-        promotion::during(index, &name, || delete(self))
+        let alone = is_alone(&rows, index, address);
+        promotion::during(index, &name, alone, || delete(self))
     }
 
     /// Returns the protocol number that marks the address `address` of
@@ -2141,14 +2277,33 @@ impl Netlink {
         Ok(out)
     }
 
-    /// Returns every route of the system.
+    /// Returns every route of the system, one through a next hop object with
+    /// the object's next hops. Where the objects changed under the routes,
+    /// both are asked for again.
     fn routes(&mut self) -> io::Result<Vec<Dumped1>> {
-        Ok(self
-            .dump(RTM_GETROUTE, &[0; 12])?
-            .iter()
-            .filter(|(kind, _)| *kind == RTM_NEWROUTE)
-            .filter_map(|(_, b)| route(b))
-            .collect())
+        let mut tries = 0;
+        loop {
+            let mut routes: Vec<Dumped1> = self
+                .dump(RTM_GETROUTE, &[0; 12])?
+                .iter()
+                .filter(|(kind, _)| *kind == RTM_NEWROUTE)
+                .filter_map(|(_, b)| route(b))
+                .collect();
+            if routes.iter().all(|r| r.object.is_none()) {
+                return Ok(routes);
+            }
+            let objects = self
+                .dump(RTM_GETNEXTHOP, &[0; 8])?
+                .iter()
+                .filter(|(kind, _)| *kind == RTM_NEWNEXTHOP)
+                .filter_map(|(_, b)| next_hop(b))
+                .collect();
+            tries += 1;
+            match through_objects(&mut routes, &objects) {
+                Err(e) if e.kind() == io::ErrorKind::Interrupted && tries < DUMP_TRIES => {}
+                r => return r.map(|()| routes),
+            }
+        }
     }
 
     /// Returns the routes through interface `index` that carry the protocol
@@ -2511,6 +2666,7 @@ mod tests {
             metric,
             mtu: None,
             hops: vec![(index, Some(gw(n)), false)],
+            object: None,
         };
         let placed = Route::new(dst).with_gateway(gw(1)).with_table(table);
         assert_eq!(metric_among(&[], &placed, 3, 201), (ORDER_METRIC, false));
@@ -2802,6 +2958,7 @@ mod tests {
             metric,
             mtu: None,
             hops: vec![(index, None, false)],
+            object: None,
         };
         // An administrator's route of the same protocol and interface, at
         // a metric outside the route's own: the route is gone, and no
@@ -2882,6 +3039,7 @@ mod tests {
             metric,
             mtu: None,
             hops: vec![(5, None, false)],
+            object: None,
         };
         assert!(!there_at(&[row(77)], &v4, 5, UNTAGGED, 0));
         assert!(there_at(&[row(77), row(0)], &v4, 5, UNTAGGED, 0));
@@ -2914,6 +3072,7 @@ mod tests {
             metric: 0,
             mtu: None,
             hops: vec![(3, None, false)],
+            object: None,
         };
         let rules = preferred_rule_bodies(false, 16).to_vec();
         let lengths = |len: u8| [preferred_table(len), plain_table(len)];
@@ -2982,6 +3141,7 @@ mod tests {
             metric,
             mtu: None,
             hops: vec![(index, Some(IpAddr::from([10, 0, 0, 1])), false)],
+            object: None,
         };
         let rows = vec![
             row(u32::from(RT_TABLE_MAIN), 100, 7),
@@ -3027,6 +3187,7 @@ mod tests {
             metric,
             mtu: None,
             hops: vec![(5, gw, false)],
+            object: None,
         };
         let described = Route::new(dst).with_gateway(IpAddr::from([10, 1, 1, 9]));
         // Each as the description put it, so that its removal, and its
@@ -3093,6 +3254,92 @@ mod tests {
         }
     }
 
+    /// Returns the body of a next hop object with the given attributes.
+    fn object(id: u32, attrs: &[(u16, &[u8])]) -> Vec<u8> {
+        let mut b = vec![AF_INET, 0, 4, 0];
+        b.extend_from_slice(&0u32.to_ne_bytes());
+        attr(&mut b, NHA_ID, &id.to_ne_bytes());
+        for (kind, data) in attrs {
+            attr(&mut b, *kind, data);
+        }
+        b
+    }
+
+    /// Returns the body of a dumped route to `dst` that names the next hop
+    /// object `id` alone.
+    fn dumped_through(dst: &str, id: u32) -> Vec<u8> {
+        let mut b = dumped(dst, 4, 0, &[(0, [0; 4])]);
+        b.truncate(b.len() - 16);
+        attr(&mut b, RTA_NH_ID, &id.to_ne_bytes());
+        b
+    }
+
+    #[test]
+    fn a_route_takes_the_next_hops_of_its_object() {
+        let one = object(
+            7,
+            &[
+                (NHA_OIF, &2u32.to_ne_bytes()),
+                (NHA_GATEWAY, &[10, 77, 0, 9]),
+            ],
+        );
+        let direct = object(8, &[(NHA_OIF, &3u32.to_ne_bytes())]);
+        let mut members = Vec::new();
+        for id in [7u32, 8] {
+            members.extend_from_slice(&id.to_ne_bytes());
+            members.extend_from_slice(&[0; 4]);
+        }
+        let group = object(9, &[(NHA_GROUP, &members)]);
+        let drops = object(10, &[(NHA_BLACKHOLE, &[])]);
+        let all: BTreeMap<u32, NextHop> = [&one, &direct, &group, &drops]
+            .iter()
+            .filter_map(|b| next_hop(b))
+            .collect();
+        assert_eq!(all.len(), 4);
+        let via = (2, Some(IpAddr::from([10, 77, 0, 9])), false);
+        let held = |id: u32| {
+            let mut r = [route(&dumped_through("10.90.0.0/16", id)).unwrap()];
+            assert_eq!((r[0].object, r[0].hops.len()), (Some(id), 0));
+            through_objects(&mut r, &all).map(|()| r[0].clone())
+        };
+        assert_eq!(held(7).unwrap().hops, [via]);
+        assert_eq!(held(9).unwrap().hops, [via, (3, None, false)]);
+        let none = held(10).unwrap();
+        assert!(!none.unicast && none.hops.is_empty());
+        // An object that is not there is no route of interface 0.
+        assert_eq!(held(11).unwrap_err().kind(), io::ErrorKind::Interrupted);
+        // A route the kernel gives with its next hop needs no object.
+        let mut whole = dumped("10.0.0.0/8", 4, 0, &[(2, [1, 2, 3, 4])]);
+        attr(&mut whole, RTA_NH_ID, &7u32.to_ne_bytes());
+        assert_eq!(route(&whole).unwrap().object, None);
+        for b in [&one, &group] {
+            for n in 0..b.len() {
+                let _ = next_hop(&b[..n]);
+            }
+        }
+    }
+
+    #[test]
+    fn routes_through_objects_are_bounded() {
+        let many = NextHop::Group(vec![1; MAX_OBJECT_HOPS / 2 + 1]);
+        let objects = BTreeMap::from([(1, NextHop::One((2, None, false))), (9, many)]);
+        let r = route(&dumped_through("10.90.0.0/16", 9)).unwrap();
+        through_objects(&mut [r.clone()], &objects).unwrap();
+        let e = through_objects(&mut [r.clone(), r], &objects).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::Other);
+    }
+
+    #[test]
+    fn an_address_is_alone_where_no_other_is_in_its_network() {
+        let rows: Vec<(u16, Vec<u8>)> = ["10.42.0.1/22", "10.42.1.1/22", "10.50.0.1/24"]
+            .iter()
+            .map(|a| (RTM_NEWADDR, address_body(3, prefix(a))))
+            .collect();
+        assert!(!is_alone(&rows, 3, prefix("10.42.0.1/22")));
+        assert!(is_alone(&rows, 3, prefix("10.50.0.1/24")));
+        assert!(is_alone(&rows, 4, prefix("10.42.0.1/22")));
+    }
+
     #[test]
     fn mangled_answers_never_panic() {
         let body = address_body(3, prefix("10.42.0.1/22"));
@@ -3137,7 +3384,9 @@ mod tests {
         dump.extend(message(NLMSG_DONE, 0, 5, &[0; 4]));
         let mut ack = message(NLMSG_ERROR, 0, 5, &(-17i32).to_ne_bytes());
         ack.extend_from_slice(&[0; 16]);
-        let samples = [dump, ack];
+        let hop = object(7, &[(NHA_OIF, &2u32.to_ne_bytes()), (NHA_GROUP, &[1; 16])]);
+        let hops = message(RTM_NEWNEXTHOP, 0, 5, &hop);
+        let samples = [dump, ack, hops];
         for _ in 0..rounds() {
             let m = {
                 let i = rng.below(samples.len());
@@ -3149,6 +3398,7 @@ mod tests {
                 let _ = attributes(&m, skip);
             }
             let _ = route(m.get(16..).unwrap_or_default());
+            let _ = next_hop(m.get(16..).unwrap_or_default());
         }
     }
 

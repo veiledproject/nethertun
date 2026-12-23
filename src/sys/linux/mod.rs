@@ -833,13 +833,26 @@ fn write_setting(path: &str, value: &str) -> io::Result<()> {
             io::ErrorKind::Unsupported,
             format!("the system has no {path} to turn on"),
         )),
-        Ok(now) => Err(io::Error::other(format!(
-            "{path} holds {} where {value} was written{}",
-            now.trim(),
-            written.err().map_or_else(String::new, |e| format!(": {e}"))
-        ))),
+        Ok(now) => {
+            let held = format!("{path} holds {} where {value} was written", now.trim());
+            Err(match written {
+                Ok(()) => io::Error::other(held),
+                Err(e) => io::Error::new(e.kind(), format!("{held}: {e}")),
+            })
+        }
         Err(e) => Err(e),
     }
+}
+
+/// Returns whether `e`, of [`write_setting`], says that the process may not
+/// write the setting: `/proc/sys` is read-only in an ordinary container, and
+/// a security module may refuse the write.
+#[cfg(target_os = "linux")]
+fn unwritable(e: &io::Error) -> bool {
+    matches!(
+        e.kind(),
+        io::ErrorKind::ReadOnlyFilesystem | io::ErrorKind::PermissionDenied
+    )
 }
 
 /// Writes each `(path, value)` of `writes` in turn with [`write_setting`],

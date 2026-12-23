@@ -15,6 +15,14 @@ supported Rust is not counted as breaking.
 - The documentation is shorter and easier to scan. The reference is a page
   on docs.rs too, as the module `reference`.
 
+### Fixed
+
+- `route::list()` names the interface and gateway of a route through a next
+  hop object on Linux with `nexthop_compat_mode` off, where it gave
+  interface 0.
+- An interface gives back an IPv4 address that is alone in its network where
+  `/proc/sys` is read-only, as in an ordinary container on Linux.
+
 ## [0.1.0] - 2026-12-23
 
 The first release: virtual network interfaces with the same API on

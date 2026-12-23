@@ -349,7 +349,33 @@ fn linux(root: &Path) -> Result<bool, Box<dyn Error>> {
         .args(["-e", "NETHERTUN_CONTAINER=1"])
         .args(["-w", "/src", LINUX_IMAGE, "sh", "-c", script])
         .status()?;
-    Ok(status.success() && resolved(root)?)
+    Ok(status.success() && ordinary(root)? && resolved(root)?)
+}
+
+/// Runs the tests of an ordinary container, whose `/proc/sys` is
+/// read-only, as Docker makes one that may make interfaces.
+fn ordinary(root: &Path) -> Result<bool, Box<dyn Error>> {
+    let status = Command::new("docker")
+        .args(["run", "--rm", "--init", "--network", "none"])
+        .args(["--cap-add", "NET_ADMIN", "--device", "/dev/net/tun"])
+        .args(["-v", &format!("{}:/src:ro", root.display())])
+        .args(["-v", &format!("{}:/target", volume())])
+        .args([
+            "-e",
+            "CARGO_TARGET_DIR=/target",
+            "-e",
+            "CARGO_NET_OFFLINE=true",
+        ])
+        .args(["-e", "NETHERTUN_READ_ONLY_SETTINGS=1"])
+        .args(["-w", "/src", LINUX_IMAGE])
+        .args(["cargo", "test", "--locked", "--test", "linux", "--"])
+        .args([
+            "an_ordinary_container",
+            "--include-ignored",
+            "--test-threads=1",
+        ])
+        .status()?;
+    Ok(status.success())
 }
 
 /// Runs the resolver tests, those that make network namespaces, and the
