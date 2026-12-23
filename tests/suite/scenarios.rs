@@ -3307,9 +3307,19 @@ fn mark(cell: &str) -> (bool, Option<usize>) {
     (yes, note)
 }
 
+/// The release that decides on Android is read from what `uname` tells.
+fn a_kernels_release_is_read() {
+    assert_eq!(release("5.6.19-android\n"), Some((5, 6)));
+    assert_eq!(release("5.7.0"), Some((5, 7)));
+    assert_eq!(release("5.10-rc1"), Some((5, 10)));
+    assert_eq!(release("6.1.23-android14-4-g0"), Some((6, 1)));
+    assert_eq!(release("linux"), None);
+}
+
 /// The README's table of features by platform says what `supported` says,
 /// on this system, in one row for each capability.
 pub(crate) fn the_readme_table_tells_what_is_supported() {
+    a_kernels_release_is_read();
     let readme = include_str!("../../README.md");
     let section = readme
         .split("## Features by platform")
@@ -3399,6 +3409,21 @@ pub(crate) fn the_readme_table_tells_what_is_supported() {
     }
 }
 
+/// Returns the release of Linux's kernel that runs, as `uname` tells it.
+fn kernel() -> Option<(u32, u32)> {
+    let out = std::process::Command::new("uname")
+        .arg("-r")
+        .output()
+        .ok()?;
+    release(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// Returns the first two numbers of `text`, such as `6.1.23-android14-4`.
+fn release(text: &str) -> Option<(u32, u32)> {
+    let mut parts = text.trim().split(|c: char| !c.is_ascii_digit());
+    Some((parts.next()?.parse().ok()?, parts.next()?.parse().ok()?))
+}
+
 /// Returns whether the condition of a cell's note, `text`, holds here, as
 /// the test knows it apart from the crate: in the containers of
 /// `cargo xtask linux`, from which of them it runs in; elsewhere, from the
@@ -3414,6 +3439,9 @@ fn condition(text: &str) -> bool {
     }
     if text.starts_with("Where the package of OpenVPN's `tap-windows6` driver") {
         return native_windows_process() && tap_driver_stored();
+    }
+    if text.starts_with("Where the kernel is Linux 5.7 or later") {
+        return kernel().is_some_and(|k| k >= (5, 7));
     }
     // The README wraps the note: its first line alone is read.
     if text.starts_with("Where the program is not set up with a Network Extension") {

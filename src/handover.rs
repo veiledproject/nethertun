@@ -178,7 +178,8 @@ impl Handover {
     ///   listens, in a file beside the socket named for it with a dot before and
     ///   `.lock` after, which stays when it is done.
     /// - **On Windows** the path names the pipe `\\.\pipe\nethertun-` and its file
-    ///   name, so two paths with one file name name one pipe.
+    ///   name, up to 200 characters of it, so two paths with one file name name
+    ///   one pipe. The folder is not looked at.
     ///
     /// # Errors
     ///
@@ -186,10 +187,10 @@ impl Handover {
     ///
     /// - [`ErrorKind::NameInUse`] where another helper listens at the path, or on
     ///   Windows, another process holds the pipe it names;
-    /// - [`ErrorKind::InvalidInput`] where the path's folder belongs to another
-    ///   account, or its group or others may write it, and where a helper
-    ///   without the system's account names another account than its own or a
-    ///   folder that is not its own;
+    /// - [`ErrorKind::InvalidInput`], but on Windows, whose pipes are in no
+    ///   folder, where the path's folder belongs to another account, or its group
+    ///   or others may write it, and where a helper without the system's account
+    ///   names another account than its own or a folder that is not its own;
     /// - [`ErrorKind::Unsupported`] where [`Capability::HandOverDevice`] is not
     ///   supported.
     ///
@@ -235,7 +236,8 @@ impl Handover {
     ///   stop, and shares the open file with the helper: whether it blocks, as
     ///   [`Device::set_nonblocking`] sets it, is one setting for both.
     /// - **On other systems**, and on Linux for an emulated TAP interface or a
-    ///   device that takes routes from advertisements, one end of a relay. A
+    ///   device that ignores advertisements or takes routes alone from them, one
+    ///   end of a relay. A
     ///   full device can lose a packet. The relay ends with the send, and the
     ///   engine's reads then fail with [`ErrorKind::Gone`].
     ///

@@ -9,9 +9,9 @@ uses first. The code is the same on every system.
 | Send all traffic through a tunnel | [A VPN client](#a-vpn-client) |
 | Send some networks and domains through it | [A split tunnel](#a-split-tunnel) |
 | Write the packet loop | [Blocking](#reading-and-writing-packets), [async](#reading-in-an-async-program) |
-| Change the interface while it runs | [Changing a running interface](#changing-a-running-interface) |
+| Change the interface while it runs, or repair it | [Changing a running interface](#changing-a-running-interface) |
 | Stop the packet loop and close the interface | [Closing an interface](#closing-an-interface) |
-| Handle errors and what a system lacks | [Errors](#errors), [What each system supports](#what-each-system-supports) |
+| Handle errors and what a system lacks | [Errors](#errors), [What each platform supports](#what-each-platform-supports) |
 | Clean up after a crash | [A clean start after a crash](#a-clean-start-after-a-crash) |
 | Choose which route wins | [Routes](#routes) |
 | Reach a server around the tunnel | [Reaching the uplink](#reaching-the-uplink) |
@@ -22,7 +22,7 @@ uses first. The code is the same on every system.
 | Ship on Windows | [Windows](#windows) |
 | Show the system's network | [Reading the system](#reading-the-system) |
 
-Each section names a program in `examples/` that carries the use further. The
+Most sections name a program in `examples/` that carries the use further. The
 [reference](https://github.com/veiledproject/nethertun/blob/main/REFERENCE.md)
 gives every condition and limitation of each system.
 
@@ -33,7 +33,7 @@ Making an interface or changing the system's routes needs rights:
 | System | What the program needs |
 |--------|------------------------|
 | Linux | `CAP_NET_ADMIN`, which root holds |
-| macOS | root |
+| macOS | root, or to be a Network Extension (see [Phones](#phones)) |
 | Windows | An administrator |
 | Android, iOS | To be a VPN app: the system makes the tunnel (see [Phones](#phones)) |
 
@@ -73,8 +73,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
   never from a file another account may write, such as one in the
   working directory.
 - A desktop program that ships `wintun.dll` beside itself needs no setup.
-- A phone's VPN app gives the setup the tunnel the system handed it, as
-  [Phones](#phones) shows. That is the one step a phone needs.
+- A phone's VPN app, or a Network Extension on macOS, gives the setup the
+  tunnel the system handed it, as [Phones](#phones) shows. That is the one step
+  a phone needs.
 - A later call replaces the tunnel an earlier one gave.
 
 ## Making an interface
@@ -162,6 +163,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 - The **tag** lets the next run of the program remove what a run that
   was killed left behind. See [A clean start after a
   crash](#a-clean-start-after-a-crash).
+- **A server given by name** is looked up before the interface is there, and
+  after `Tag::clean_up`: the DNS server a killed run left would answer nothing.
+- **A client that runs on** makes a new protected socket each time the machine
+  changes networks. The
+  [Nethertun skill](https://github.com/veiledproject/nethertun/blob/main/skills/nethertun/SKILL.md#a-tunnel-client)
+  has a whole one that does.
 
 Run `cargo run --example full_tunnel`, on a machine whose network you
 can afford to lose for a while. Let it run for three seconds and exit.
@@ -175,10 +182,11 @@ was. Its routes carry no preference: they are more specific than the
 default route, so they take their destinations' packets.
 
 ```rust,no_run
-use nethertun::{Capability, Config, Resolvers, Route, Tun, supported};
+use nethertun::{Capability, Config, Resolvers, Route, Tag, Tun, supported};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut config = Config::new("tun0")
+        .with_tag(Tag::new(204)?)
         .with_address("10.10.0.2/24".parse()?)
         .with_route(Route::new("10.20.0.0/16".parse()?))
         .with_route(Route::new("172.20.0.0/14".parse()?).with_mtu(1280));
@@ -191,9 +199,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
+- **Keep the tag.** On Windows, the DNS servers a killed run left stay without
+  one, and the names under the domain go unanswered.
 - A route's MTU holds on every system. Where the system keeps no MTU
   with a route, the crate holds the interface's packets to it.
-- Every system takes DNS servers for all names. Some cannot take them for
+- Every system takes DNS servers for all names, but for a Linux system whose
+  `/etc/resolv.conf` another program's manager writes. Some cannot take them for
   some domains alone, and on Linux a process outside the machine's own
   network namespace cannot set any.
   `supported` tells the program so before it asks, and the program
@@ -313,20 +324,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 `with_` and `without_` calls of `Config` change one part of it: a route,
 an address, the MTU, the resolvers, the forwarding or the tag.
 
+- **To repair the interface**, apply the description it holds:
+  `tun.apply(&tun.config())?` puts right an address, route, MTU or forwarding
+  that another program removed or changed. On Linux it also puts back the
+  routing rules that Nethertun's routes need. An app's tunnel is the system's to
+  keep, and is left as it is.
 - **The name stays**, and a TAP interface keeps its mode. A description that
   asks for another fails with `InvalidInput`.
 - **A changed route goes first.** It is removed before its new form is added,
   so for a moment the interface has no route there.
+- **A network preference** given for the first time, or taken back, takes the
+  addresses with such a network away for a moment.
 - **A route you added with `route::add`** can move into the description under
   the same tag. Another tag gives `Refused`. On Linux the MTU and on-link
   setting must agree too: to change them, remove the route first.
 - **A route learned from a router advertisement** can move into the
   description too. A separate `route::add` for it gives `Refused`.
-
-- **What another program changed** comes back: `apply` with
-  `tun.config()` puts right an address, route or MTU of the interface that
-  something else removed or changed. On Linux it also puts back the routing
-  rules that Nethertun's routes need.
 
 Run `cargo run --example change`.
 
@@ -350,7 +363,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 match tun.read(&mut packet) {
                     Ok(n) => println!("{n} bytes"),
                     Err(e) if e.kind() == ErrorKind::Stopped => break,
-                    Err(e) => eprintln!("{e}"),
+                    // The device is gone, or failed.
+                    Err(e) => break eprintln!("{e}"),
                 }
             }
         });
@@ -361,10 +375,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-- **When `close` returns**, the routes and DNS servers are taken back, and
+- **When `close` succeeds**, the routes and DNS servers are taken back, and
   the interface's name is free for another.
-- **An async task** that waits on the device is woken, and its read gives
-  `Stopped`.
+- **When it fails**, the error says what the system refused to give back. Call it
+  again to try the rest again. Dropping the interface cannot tell you.
+- **A wait on the device**, in a thread or an async task, ends as ready, and the
+  read after it gives `Stopped`.
 - **In an app's tunnel** on iOS, or a Network Extension on macOS, the tunnel
   itself stays the provider's, with its settings cleared.
 
@@ -405,7 +421,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
   error, and `raw_os_error` its code, so a report that walks the chain,
   as `anyhow` does, names each once.
 
-## What each system supports
+## What each platform supports
 
 Every type and function exists on every system, so a program compiles
 the same everywhere. Where a system cannot do something at all, the call
@@ -414,8 +430,10 @@ fails with `ErrorKind::Unsupported`, and `supported` says so beforehand:
 ```rust
 use nethertun::{Capability, supported};
 
-for capability in Capability::ALL {
-    println!("{capability:?}: {}", supported(*capability));
+fn main() {
+    for capability in Capability::ALL {
+        println!("{capability:?}: {}", supported(*capability));
+    }
 }
 ```
 
@@ -434,6 +452,10 @@ The interface with its addresses, routes and DNS servers works on every
 system. Reading and changing are apart, since a system may allow one alone: an
 app on Android or iOS reads the routes of other interfaces and may not change
 them.
+
+Two calls succeed where the capability is missing. A valid name is ignored where
+the system names interfaces itself, without `ChooseName`. `resolver::list` leaves
+out the servers of some domains, without `ReadDomainResolvers`.
 
 The README's [table of features by
 platform](https://github.com/veiledproject/nethertun#features-by-platform) has
@@ -467,8 +489,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
   is free again when that process ends, however it ends.
 - **On Android and iOS** the system keeps nothing of a killed run, so there is
   nothing to remove.
-- **To clean up alone**, without making an interface, call `Tag::clean_up`:
-  for a command that puts the machine right after the program was killed.
+- **To clean up alone**, without making an interface, call
+  `Tag::new(201)?.clean_up()?`: in a command that puts the machine right after
+  the program was killed, or before the program looks up its server's name.
 
 The reference covers [containers and network
 namespaces](https://github.com/veiledproject/nethertun/blob/main/REFERENCE.md#containers-and-namespaces-on-linux).
@@ -491,7 +514,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let all = Route::new("0.0.0.0/0".parse()?).preferred();
     // Taken only while no other route to the destination is there.
     let backup = Route::new("10.30.0.0/16".parse()?).reserve();
-    // Taken only by sockets bound to the interface.
+    // For the sockets bound to the interface.
     let scoped = Route::new("0.0.0.0/0".parse()?).with_scope();
     let _ = (office, all, backup, scoped);
     Ok(())
@@ -506,6 +529,8 @@ order:
 3. the system's own route;
 4. a route of the program's in reserve.
 
+- **A scoped route** can take other sockets too, on macOS and Windows: see
+  [where](https://github.com/veiledproject/nethertun/blob/main/REFERENCE.md#scoped-routes).
 - **A more specific route** still takes its destination's packets whatever the
   preference, as with every route.
 - **Between two programs** with routes of the same preference to one
@@ -535,8 +560,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 ```
 
 - Without a preference, the system's own rules say which comes first.
-- `with_advertised_preference` does the same for the routes taken from router
-  advertisements.
+- `with_advertised_preference` chooses the same for the routes taken from router
+  advertisements. Without it, they come before the system's own.
 
 ### Other parts of a route
 
@@ -588,8 +613,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
   every way out, as `examples/uplink_route.rs` does with a guard. The tag
   removes what a killed run left.
 - `route::replace` puts one route in place of another with no moment
-  without a route, but on macOS where a direct route and one through a
-  gateway trade places. Once the system has taken the new route, the
+  without a route, but where a direct route and one through a gateway meet on
+  [macOS and Windows](https://github.com/veiledproject/nethertun/blob/main/REFERENCE.md#routes-through-other-interfaces).
+  Once the system has taken the new route, the
   change stays even where a later step fails, as its documentation says.
 
 ### DNS servers of other interfaces
@@ -608,15 +634,19 @@ Multicast DNS, and tell them its own. On Linux with systemd-resolved,
 ```rust
 use nethertun::{Capability, Config, supported};
 
-# fn main() -> Result<(), Box<dyn std::error::Error>> {
-let mut config = Config::new("tun0").with_address("10.7.0.1/24".parse()?);
-if supported(Capability::DisableLocalNames) {
-    config = config.without_local_names();
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut config = Config::new("tun0").with_address("10.7.0.1/24".parse()?);
+    if supported(Capability::DisableLocalNames) {
+        config = config.without_local_names();
+    }
+    let _ = config;
+    Ok(())
 }
-# let _ = config;
-# Ok(())
-# }
 ```
+
+To allow them again on a running interface, apply a description made without the
+call. A program that must keep its name to itself checks the capability, and says
+so where it is missing.
 
 ### Addresses of other interfaces
 
@@ -680,7 +710,9 @@ Through an emulated interface:
 - A route in a table of its own, or scoped, fails with `Unsupported`: the
   emulator finds a packet's next hop by its destination alone.
 
-Run `cargo run --example tap`.
+Run `cargo run --example tap`. It prints frames for a minute and ends. A native
+interface on macOS or Windows outlives a run that is killed: give the
+description a tag, as the example does, and the next run removes it.
 
 ## Phones
 
@@ -738,8 +770,7 @@ routes, interfaces and addresses.
   to its destination fails with `Unsupported`.
 - **Scoped routes** let the sockets bound to the tunnel with
   `system::bind` enter it while everything else keeps its way. The tunnel
-  needs an address of the route's IP version. A bound socket enters the
-  tunnel for any destination, with or without such a route.
+  needs an address of the route's IP version.
 
 ### On Android
 
@@ -759,7 +790,8 @@ routes, interfaces and addresses.
   not.
 - **IP versions.** One the description gives no address or route goes
   around the tunnel, as without a VPN.
-- **Bound sockets** work for IPv4 alone, from Linux 5.7. A scoped route of
+- **Bound sockets** enter the tunnel where one of its routes leads to the
+  destination. Without one, those of IPv4 do from Linux 5.7. A scoped route of
   IPv6 fails with `Unsupported`.
 - **The uplink.** `Tun::protect` is `VpnService.protect`.
 
@@ -772,7 +804,8 @@ routes, interfaces and addresses.
 - **Threads.** `Tun::create` and `apply` wait up to five seconds for the
   provider to take the settings. Call them on a thread or dispatch queue
   of the program's own, never on one where the system may deliver the
-  provider's callbacks.
+  provider's callbacks. The same holds for `close` and for dropping the
+  interface.
 - **One interface.** A provider holds one at a time. When it drops, it
   takes its settings from the provider.
 - **DNS.** A packet tunnel gets every name once it carries a default
@@ -914,7 +947,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
   program writes into the interface the routes they name, and nothing
   else: no address and no default route.
 
-Run `cargo run --example router`.
+Run `cargo run --example router`, which sets such an interface up and prints
+whether it forwards. It writes no advertisement of its own.
 
 ## Linux's routing rules
 
@@ -1002,7 +1036,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 ```
 
 Each list is bounded, and every entry is checked before the crate reads
-it, since what the system gives is treated as untrusted input.
+it, since what the system gives is treated as untrusted input. An entry that
+cannot be read makes the call fail, rather than go missing: show the error, and
+try again at the next change.
 
 ## Coding agents
 

@@ -85,8 +85,10 @@ fn desktop(interface: u32) -> Result<()> {
 ///
 /// - [`crate::ErrorKind::InvalidInput`] where the resolvers are not valid;
 /// - [`crate::ErrorKind::Gone`] where there is no such interface;
-/// - [`crate::ErrorKind::Refused`] on macOS, where another set holds the same
-///   names beside a packet tunnel's;
+/// - [`crate::ErrorKind::Refused`] where another interface of the program's
+///   holds a set of the same preference for the same names, or one that shares
+///   some of the domains, where another program changed the resolvers there, and
+///   on macOS where another set holds the same names beside a packet tunnel's;
 /// - [`crate::ErrorKind::Unsupported`] where
 ///   [`crate::Capability::ChangeResolvers`], or for domains
 ///   [`crate::Capability::ChangeDomainResolvers`], is not supported.
@@ -422,18 +424,23 @@ pub fn remove(interface: u32, tag: Option<Tag>) -> Result<()> {
 ///
 /// | System | Where they are read |
 /// |--------|---------------------|
-/// | Linux | systemd-resolved's links, or `/etc/resolv.conf` where it does not run |
-/// | macOS | The resolver configuration |
-/// | Windows | Each adapter's servers, and the Name Resolution Policy Table's rules |
+/// | Linux | systemd-resolved's links, and `/etc/resolv.conf` |
+/// | macOS | The resolver configuration, without that scoped to an interface |
+/// | Windows | Each adapter's servers, and the rules of the Name Resolution Policy Table: Group Policy's where it has the table |
 /// | Android | Each network's servers |
 /// | iOS | The system's servers |
+///
+/// - **On Linux with systemd-resolved**, the file's servers are those no link
+///   has, with interface 0, and never systemd-resolved's own addresses.
+/// - **A link can be there twice**: once with the servers it is asked for every
+///   name, and once for the domains it has beside.
 ///
 /// # Errors
 ///
 /// Fails where the system does not say, or names a server that cannot be read,
-/// so that no server is missing from the list in silence. On Windows that includes a policy
-/// table whose rules cannot all be listed: one of more than 4,096, or one
-/// that other programs keep changing meanwhile.
+/// so that no server of these is missing from the list in silence. So does a
+/// source past its [bounds](mod@crate::reference#resolvers-of-other-interfaces),
+/// and a Windows table that other programs keep changing meanwhile.
 ///
 /// # Examples
 ///

@@ -135,7 +135,6 @@ pub(crate) fn supported(capability: Capability) -> bool {
         | Capability::SetRouteMtus
         | Capability::IgnoreAdvertisements
         | Capability::UseAdvertisedRoutes
-        | Capability::PreferResolvers
         | Capability::BindSocket
         | Capability::ProtectSocket
         | Capability::ReadInterfaces
@@ -154,7 +153,7 @@ pub(crate) fn supported(capability: Capability) -> bool {
         // unless it is a link, which a resolver manager of the system's
         // own writes. Both are the machine's, and a program in another
         // network namespace has neither.
-        Capability::SetResolvers | Capability::ChangeResolvers => {
+        Capability::SetResolvers | Capability::PreferResolvers | Capability::ChangeResolvers => {
             resolved::runs() || resolvconf::usable()
         }
         Capability::SetDomainResolvers

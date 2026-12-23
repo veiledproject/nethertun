@@ -1,7 +1,8 @@
 //! A router's interface: the system forwards packets between it and the
 //! others, and takes from the router advertisements the program writes
 //! into it the routes they name, and nothing else of them: no address and
-//! no default route.
+//! no default route. The example sets the interface up and prints whether the
+//! system forwards; it writes no advertisement.
 //!
 //! Makes an interface, so run it as root, or as an administrator on
 //! Windows: `cargo run --example router`

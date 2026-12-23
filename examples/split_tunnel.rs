@@ -3,15 +3,20 @@
 //! resolvers for some domains alone, the program asks beforehand and makes
 //! its own choice.
 //!
+//! It holds the tunnel for a minute. The tag lets the next run remove what one
+//! that was killed left: on Windows, the resolvers for the domain.
+//!
 //! Makes an interface, so run it as root, or as an administrator on
 //! Windows: `cargo run --example split_tunnel`
 
 use std::time::Duration;
 
-use nethertun::{Capability, Config, Resolvers, Route, Tun, supported};
+use nethertun::{Capability, Config, Resolvers, Route, Tag, Tun, supported};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut config = Config::new("tun0")
+        // A number of the program's own, which no other program uses.
+        .with_tag(Tag::new(204)?)
         .with_address("10.10.0.2/24".parse()?)
         .with_route(Route::new("10.20.0.0/16".parse()?))
         .with_route(Route::new("172.20.0.0/14".parse()?).with_mtu(1280));

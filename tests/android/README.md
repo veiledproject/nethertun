@@ -35,8 +35,8 @@ scenario:
 
 The runner names each run, and the activity takes the name as the extra `run`.
 Every line starts with it, so that the runner reads that run's lines alone, and
-holds them to the scenarios of `tests/suite.rs`. The library's rustdoc gives the
-lines.
+holds them to the scenarios of `tests/suite.rs`. The rustdoc of
+[`tests/suite/host.rs`](../suite/host.rs) gives the lines.
 
 ## The checks of the network
 

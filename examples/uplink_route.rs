@@ -5,6 +5,9 @@
 //! next run removes what a killed one left. Each is taken back when the
 //! program ends, on an error too.
 //!
+//! For desktops, since an app on a phone may change no other interface. The
+//! resolvers are set where the system takes them for some domains alone.
+//!
 //! Changes the machine's routes and resolvers, so run it as root, or as an
 //! administrator on Windows, and press Enter to end it:
 //! `cargo run --example uplink_route`
@@ -38,7 +41,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let socket = UdpSocket::bind("0.0.0.0:0")?;
     system::bind(&socket, uplink.index)?;
     socket.connect("192.0.2.10:51820")?;
-    let _names = if supported(Capability::SetDomainResolvers) {
+    let _names = if supported(Capability::ChangeDomainResolvers) {
         let names = Resolvers::new(["192.0.2.53".parse()?]).with_domain("server.example");
         resolver::set(uplink.index, &names, tag)?;
         Some(Finally(|| {

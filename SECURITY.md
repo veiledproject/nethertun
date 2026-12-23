@@ -73,18 +73,19 @@ These serve what the program described, and are put back:
 
 ### Handovers
 
-- **Folders the rules do not cover.** `Handover::listen_at` and
-  `Handover::receive_at` refuse a path in a folder its group or others may
-  write. They check the mode of that folder alone, not the folders above it nor
+- **Folders the rules do not cover.** But on Windows, whose pipes are in no
+  folder, `Handover::listen_at` and `Handover::receive_at` refuse a path in a
+  folder its group or others may write. They check the mode of that folder alone, not the folders above it nor
   an access control list. Put the path where no other account may change a
   folder at any level.
 - **The system's name service.** On Linux, macOS and Android an account given by
   name is looked up through it, and the machine's administrator configures it.
   One given by number is not looked up. Windows looks every account up by its
   name.
-- **An interface made persistent.** On Linux the engine holds the device's
-  descriptor, with which the kernel lets it make the interface persistent. The
-  helper still removes the interface when its own drops. After a helper that was
+- **An interface made persistent.** On Linux, where the helper relays nothing,
+  the engine holds the device's descriptor, with which the kernel lets it make
+  the interface persistent. The helper still removes the interface when its own
+  drops, while it has the right to. After a helper that was
   killed, the engine keeps the interface, and one it made persistent stays.
 
 ### The crate's folders

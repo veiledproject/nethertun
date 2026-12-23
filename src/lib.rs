@@ -43,8 +43,8 @@
 //! | Platform | To make an interface, the program |
 //! |----------|-----------------------------------|
 //! | Linux | runs as root, or [holds `CAP_NET_ADMIN`](mod@reference#rights-on-linux) |
-//! | macOS | runs as root |
-//! | Windows | runs as an administrator, with [`wintun.dll`](mod@reference#wintundll) |
+//! | macOS | runs as root, or is a Network Extension that gives [`setup`] its packet tunnel provider |
+//! | Windows | runs as an administrator, with [`wintun.dll`](mod@reference#wintundll) for TUN and emulated TAP, or [a driver](mod@reference#native-tap-interfaces) for native TAP |
 //! | Android | is a VPN app, and gives [`setup`] its `VpnService` |
 //! | iOS | is a packet tunnel provider, and gives itself to [`setup`] |
 //!
@@ -60,11 +60,14 @@
 //!   system can do something, and the [table of features by
 //!   platform](https://github.com/veiledproject/nethertun#features-by-platform)
 //!   shows them all. A call the system cannot serve fails with
-//!   [`ErrorKind::Unsupported`].
+//!   [`ErrorKind::Unsupported`]. Two differ: a system that names interfaces
+//!   itself ignores the name asked for, and [`resolver::list`] leaves out the
+//!   servers of some domains where the system does not show them.
 //! - **Errors mean the same everywhere.** Match on [`Error::kind`]. The error's
 //!   source is what the system reported.
 //! - **Dropping cleans up.** When a [`Tun`] or [`Tap`] drops, its interface goes,
-//!   with its addresses, routes and DNS servers.
+//!   with its addresses, routes and DNS servers. [`Tun::close`] does the same
+//!   from any thread, and says what failed.
 //! - **So does the next run after a crash.** Give the description a [`Tag`], and
 //!   the next run removes what a killed one left.
 //! - **Share it between threads.** Every handle is `Send` and `Sync`: one thread
@@ -252,7 +255,8 @@ pub enum Capability {
     /// address in a network the machine is in already.
     PreferNetworks,
     /// Scope a route to the sockets bound to the interface, with
-    /// [`Route::with_scope`]: every other socket keeps the route it had.
+    /// [`Route::with_scope`]. Every other socket keeps the route it had, with
+    /// [exceptions on macOS and Windows](mod@crate::reference#scoped-routes).
     ///
     /// The scope chooses which sockets use the route. It does not limit where a
     /// bound socket can go: see [`Capability::BindSocket`].
@@ -434,13 +438,13 @@ pub(crate) fn deadline(timeout: std::time::Duration) -> std::time::Instant {
 /// Most answers stay the same for the life of the process. Ask again before
 /// a call that needs one of these:
 ///
-/// - **On Linux**, [`Capability::SetResolvers`] and
-///   [`Capability::ChangeResolvers`], where systemd-resolved starts or stops
+/// - **On Linux**, [`Capability::SetResolvers`],
+///   [`Capability::PreferResolvers`] and [`Capability::ChangeResolvers`], where systemd-resolved starts or stops
 ///   or `/etc/resolv.conf` becomes a link.
 /// - **On Linux**, [`Capability::SetDomainResolvers`],
-///   [`Capability::ReadDomainResolvers`] and
-///   [`Capability::ChangeDomainResolvers`], where systemd-resolved starts or
-///   stops.
+///   [`Capability::ReadDomainResolvers`],
+///   [`Capability::ChangeDomainResolvers`] and
+///   [`Capability::DisableLocalNames`], where systemd-resolved starts or stops.
 /// - **On macOS**, [`Capability::CreateNativeTap`] and
 ///   [`Capability::ScopeRoutes`], once the program is set up with a Network
 ///   Extension's packet tunnel.

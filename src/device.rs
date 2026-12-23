@@ -884,10 +884,13 @@ impl Device {
     ///
     /// # Errors
     ///
-    /// Fails where the device fails, with [`ErrorKind::WouldBlock`] where it
-    /// is non-blocking and nothing is there, and with
-    /// [`ErrorKind::InvalidInput`] for an empty `buf`, before anything is
-    /// read.
+    /// Fails where the device fails, and with:
+    ///
+    /// - [`ErrorKind::WouldBlock`] where it is non-blocking and nothing is
+    ///   there;
+    /// - [`ErrorKind::Stopped`] where the interface was closed;
+    /// - [`ErrorKind::InvalidInput`] for an empty `buf`, before anything is
+    ///   read.
     pub fn read(&self, buf: &mut [u8]) -> Result<usize> {
         if self.is_closed() {
             return Err(stopped());
@@ -937,16 +940,22 @@ impl Device {
         Ok(())
     }
 
-    /// Writes one packet or frame. With `RoutesOnly`, a router
-    /// advertisement changes routes synchronously. That work may wait
-    /// for the system even on a non-blocking device.
+    /// Writes one packet or frame.
+    ///
+    /// A router advertisement can make this wait for the system, even on a
+    /// non-blocking device: with
+    /// [`crate::RouterAdvertisements::RoutesOnly`] its routes are changed
+    /// before the call returns.
     ///
     /// # Errors
     ///
-    /// Fails where the device fails or refuses it, and with
-    /// [`ErrorKind::InvalidInput`] for what is not a packet or frame
-    /// of the device's kind, such as one longer than the longest IP packet,
-    /// behind its Ethernet header on a TAP interface.
+    /// Fails where the device fails or refuses it, and with:
+    ///
+    /// - [`ErrorKind::WouldBlock`] where it is non-blocking and has no room;
+    /// - [`ErrorKind::Stopped`] where the interface was closed;
+    /// - [`ErrorKind::InvalidInput`] for what is not a packet or frame of the
+    ///   device's kind, such as one longer than the longest IP packet, behind
+    ///   its Ethernet header on a TAP interface.
     pub fn write(&self, packet: &[u8]) -> Result<()> {
         self.write_packet(packet, false)
     }
@@ -1087,7 +1096,7 @@ impl Device {
 
     /// Waits at most `timeout` for a packet or frame, and returns whether
     /// the next [`Device::read`] will not wait: one is there, or the
-    /// device has failed and the read says how.
+    /// device has failed or was closed, and the read says how.
     ///
     /// It never waits past `timeout`, and a `timeout` of zero never waits. With
     /// more than one reader, another may still take the packet before the read.

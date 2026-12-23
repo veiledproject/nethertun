@@ -30,40 +30,67 @@ A `Config` describes an interface. `Tun::create` and `Tap::create` make
 the interface from it, and `apply` changes a running interface to a new
 one, doing only what differs.
 
-- After every change, Nethertun reads back what the system holds, and
+- **Read back.** After every change, Nethertun reads what the system holds, and
   fails with `Mismatch` where it differs from what was set.
-- A change that fails part way is undone. Where the undoing itself falls
-  short, the error says so, and part of the change may remain.
-- `apply` removes a route the new description changes before it adds the
-  new form, so for a moment the interface has no route there.
-- **Changes by others.** `apply` also puts right what another program
-  changed of the interface: an address, route, MTU, MAC address or
-  forwarding of the description that is gone or different. With the
-  description the interface holds, it does that alone. On Linux it also puts
-  back the routing rules its routes need. DNS servers are set again only
-  where the description changes them.
-- A wrong argument fails with `InvalidInput` on every system, before
+- **Undone.** A description that fails part way is undone. Where the undoing
+  itself falls short, the error says so, and part of the change may remain.
+  What another program had removed already is not given back. A call that makes
+  one change, such as `route::replace`, says itself what stays after an error.
+- **A changed route goes first.** `apply` removes it before it adds the new
+  form, so for a moment the interface has no route there.
+- **A wrong argument** fails with `InvalidInput` on every system, before
   anything is asked of the system.
-- Give an address only one prefix length in a description. To change it,
-  remove the old prefix first.
-- A description holds up to 1,024 addresses and 1,024 routes. Once either
-  limit is exceeded, build a new description: the crate refuses the whole
-  change, even after a later removal.
+- **One prefix length for an address.** To change it, remove the old prefix
+  first.
+
+### Repairing what another program changed
+
+`apply` also puts right what another program changed of the interface. With the
+description the interface holds, `tun.apply(&tun.config())`, it does that alone.
+
+- **What it repairs**: an address, route, MTU, MAC address or forwarding of the
+  description that is gone or different, and local names turned on again.
+- **Routing rules on Linux** that the routes of the process need. They stay
+  where the call then fails.
+- **DNS servers** are set again only where the description changes them.
+- **An app's tunnel** is not repaired: the system or the provider holds its
+  settings, and is given them again only where they change.
+
+### Limits
+
+| Part | Limit |
+|------|-------|
+| Name of an interface | 15 bytes: ASCII letters, digits, `_` and `-`, with no `-` first |
+| MTU | 576 to 65,535, and at least 1,280 with IPv6 |
+| Addresses and routes | 1,024 of each in a description |
+| DNS servers | 16 different ones in a set |
+| Domains | 64 in a set, of up to 253 bytes each |
+| Name of a handover | 64 bytes |
+
+A description past a limit is refused whole, even after a later removal: build a
+new one.
 
 ### Closing
 
 `close` and dropping the interface take the same things back. `close` also
 works while other threads hold it, and returns once the system has the
-interface no longer. It waits at most 3 s for that, then fails with
-`TimedOut`, and another call tries again.
+interface no longer.
 
+- **What the system refuses.** `close` fails where a route, DNS servers or a
+  provider's settings could not be taken back, and another call tries that
+  again. Dropping the interface tries once, and tells nobody.
+- **How long it takes.** Once the device is closed, the interface has 3 s to go
+  from the system. Then `close` fails with `TimedOut`, and another call waits
+  again.
+- **Readers.** A read in progress fails with `Stopped`. A wait in progress says
+  that the device is ready, and the read after it fails.
 - **On Linux**, a process that gave up `CAP_NET_ADMIN` cannot remove the
   interface. It goes when the last holder of the device lets go, so `close`
-  times out while a read waits or another process holds the descriptor.
+  times out while another process holds the descriptor.
 - **A device handed on.** An engine in another process loses the interface
   too, and its reads fail.
 - **An app's tunnel** on iOS, or in a Network Extension on macOS, stays the
-  provider's, with its settings cleared.
+  provider's, with its settings cleared. The provider has 5 s to answer.
 
 ### Routes added beside the description
 
@@ -84,18 +111,24 @@ interface no longer. It waits at most 3 s for that, then fails with
 Routes carry the program's `Tag`, and the next run with the same tag
 removes what a run that was killed left behind.
 
-- On the desktop systems, which keep a record of it, one running process
-  at a time holds a tag. A second process with it fails with `Refused`
-  rather than remove the first one's routes. The tag is free again when
-  the process ends, however it ends.
-- A process takes the tag at its first tagged call, removals included, once
-  the call's arguments pass their checks and the system supports what it asks.
-- That call first removes everything an earlier run left under the tag, not
-  only what the call names. If it then fails, or finds nothing to do, it has
-  still taken the tag.
-- `Tag::clean_up` takes the tag and removes what is under it, and does
-  nothing else. It does not say whether there was anything to remove.
-- On Windows the resolvers a killed run left outlast a restart of the
+- **One process.** On the desktop systems, which keep a record of it, one
+  running process at a time holds a tag. A second process with it fails with
+  `Refused` rather than remove the first one's routes. The tag is free again
+  when the process ends, however it ends.
+- **When it is taken.** A process takes the tag at its first tagged call,
+  removals included, once the call's arguments pass their checks and the
+  system supports what it asks.
+- **What goes.** That call first removes everything an earlier run left under
+  the tag, not only what the call names. If it then fails, or finds nothing to
+  do, it has still taken the tag.
+- **`Tag::clean_up`** takes the tag and removes what is under it, and makes
+  nothing. It does not say whether there was anything to remove. Call it before
+  the program's first lookup of a name, which would go to the DNS server a
+  killed run left.
+- **Of any run, on Linux.** The first call with a tag also ends what a killed
+  run of the crate left half done: an interface's `promote_secondaries`, and
+  routing rules that no route uses.
+- **On Windows** the resolvers a killed run left outlast a restart of the
   machine, and without a tag nothing removes them.
 
 ### Where the records are
@@ -155,7 +188,7 @@ The program gives one of each. Each system holds the order its own way:
   metric.
 - **Windows**, with the metrics it compares. Nethertun raises those of
   the routes after a route of the program's where the interface's own
-  metric would put it after them.
+  metric would put it after them, and puts the system's back when it goes.
 - **macOS**, by putting the first route in the place of the system's
   route and scoping the others to their interfaces.
 - **Android and iOS**: a tunnel takes all its routes over the system's,
@@ -173,6 +206,8 @@ Nethertun make it, with a preference, in the order above.
   table or scope, takes its place.
 - IPv6 link-local networks, and addresses alone in their network such as a
   `/32`, are left as they are.
+- **On a running interface**, giving the first such preference or taking it back
+  takes each such address away for a moment. Changing one for another does not.
 - **Without a preference**, on macOS, the first interface in an IPv4 network
   has the route to it, and a second one in the same network has none.
 
@@ -220,20 +255,36 @@ A scoped route serves only the sockets bound to its interface. It chooses
 the sockets that use it, and does not limit where they can go: see
 `system::bind`.
 
-- **Linux**: through a table and rule of Nethertun's own.
+- **Linux**: through a table and rule of Nethertun's own. The interface's index
+  is at most 65535, past which it fails with `InvalidInput`.
 - **Windows**: through the highest metric and a copy of the other
   sockets' route.
 - **macOS**: through the primary interface, sockets bound to no interface
   take the route too. A packet tunnel on macOS has no scoped routes.
+- **iOS**: bound sockets take the route iOS keeps for them, with or without this
+  one.
 - **Android**: for IPv4 alone, from Linux 5.7.
+
+**Scope alone does not keep other sockets away on Windows.** Where the route they
+would take leaves by the same interface, or none covers the destination, there is
+nothing to copy, and they take the scoped route too.
 
 ### Routes through other interfaces
 
 `route::add` sets a route through any interface, such as a host route
 through the machine's uplink. `route::replace` puts one in place of the
 system's, such as a default route through another gateway, with no moment
-without a route, but on macOS where a direct route and one through a
-gateway trade places.
+without a route but these:
+
+- **On macOS**, where a direct route and one through a gateway trade places.
+- **On Windows**, where the program has a route through a gateway, and a direct
+  one to the same destination comes beside it on the same interface, with
+  `route::add` or in a description too. Windows takes the direct one only while
+  the other is away. Where the other is another program's, the call fails with
+  `Refused`.
+
+Once the system has taken a replacement, what it replaced stays gone, even where
+a later step of the call fails.
 
 - A gateway of the other IP version, or one that is unspecified,
   multicast or broadcast, fails with `InvalidInput`.
@@ -256,6 +307,10 @@ its interfaces with their MTU and kind, its addresses and its forwarding.
   tells of it. On a phone that gives no source of changes, it compares
   what the system holds every 250 ms, and a change undone between two
   looks goes unseen.
+- **Next hop objects on Linux.** The routes, the default ones included, are
+  listed with the interfaces and gateways such an object names. Reading fails
+  where an object is still missing after three tries, or where the routes name
+  more than 1,048,576 hops together.
 
 ## DNS servers
 
@@ -269,7 +324,7 @@ IPv4 limited broadcast fails with `InvalidInput`.
 
 | System | Where Nethertun sets them |
 |--------|---------------------------|
-| Linux | systemd-resolved, or `/etc/resolv.conf` where it does not run |
+| Linux | systemd-resolved, or `/etc/resolv.conf` where it does not run and the file is no link |
 | macOS | An entry of its own in the configuration store |
 | Windows | The Name Resolution Policy Table |
 | Android, iOS | The tunnel's own settings |
@@ -304,8 +359,21 @@ reads those for some domains alone on Linux, macOS and Windows.
 - **A server it cannot read** makes it fail, so that none is missing from
   the list without a word.
 - **On Linux with systemd-resolved** the list also has the servers of
-  `/etc/resolv.conf` that no link has. Programs that read the file
-  themselves ask those.
+  `/etc/resolv.conf` that no link has, but for `127.0.0.53` and `127.0.0.54`,
+  systemd-resolved's own. Programs that read the file themselves ask those.
+- **On macOS** it leaves out what is scoped to one interface, which only sockets
+  bound there ask.
+- **On Windows** the rules are those of Group Policy where it has the Name
+  Resolution Policy Table, since Windows then ignores the local ones.
+- **A link asked for every name and for some domains** is there twice.
+
+It also fails for a source past these bounds:
+
+| System | Bound |
+|--------|-------|
+| Linux | A file of 64 KiB, 256 servers in it, and 4,096 lines from systemd-resolved |
+| macOS | 4,096 lines |
+| Windows | 4,096 rules, each of 1,024 names and 1,024 servers |
 
 ### Names on the local network
 
@@ -316,7 +384,8 @@ name. `Config::without_local_names` keeps that off the interface.
 - **Order.** It takes effect before the interface has its first address,
   and holds whatever resolvers the interface has.
 - **Without it**, the interface follows the system's own settings. A change
-  to a description without it puts those back.
+  to a description without it puts those back, but for one another program
+  changed since.
 - **Where.** On Linux where systemd-resolved runs, in the machine's own
   network namespace. Elsewhere it fails with `Unsupported`: ask
   `supported(Capability::DisableLocalNames)`.
@@ -438,17 +507,19 @@ Nethertun reads each advertisement itself and sets its routes, removing
 each when its lifetime ends, since most systems take all of an
 advertisement or none of it.
 
-- One advertisement gives at most 32 routes, and withdraws at most 256.
-- A longer shortest prefix set later takes back the routes it then leaves
+- **Limits.** One advertisement gives at most 32 routes, and withdraws at most
+  256.
+- **A longer shortest prefix** set later takes back the routes it then leaves
   out.
-- A change that fails puts back a route it withdrew as the advertisements
+- **A change that fails** puts back a route it withdrew as the advertisements
   written since left it: with the lifetime the last of them gave it, or
   not at all where the last withdrew it.
-- The routes come before the system's own to the same destination, unless
-  `Config::with_advertised_preference` says otherwise.
-- To take over a learned route, put it in the description. A separate
+- **Order.** The routes come before the system's own to the same destination,
+  unless `Config::with_advertised_preference` says otherwise. A change of it
+  holds for the routes taken already, too.
+- **To take over a learned route**, put it in the description. A separate
   `route::add` for it fails with `Refused`.
-- Processing an advertisement changes the system's routes synchronously,
+- **It waits.** Processing an advertisement changes the system's routes synchronously,
   even on a non-blocking device.
 
 ## Handing a device on
@@ -513,15 +584,15 @@ On Linux the device's descriptor passes over a Unix socket:
 
 - Whether it blocks is one setting for the helper and the engine.
 - The interface goes when the helper's interface drops, even where the
-  engine still holds the descriptor or made the interface persistent.
+  engine still holds the descriptor or made the interface persistent. A helper
+  that gave up `CAP_NET_ADMIN` cannot remove it, and leaves it to the engine.
 - After a helper that was killed, the engine keeps the interface while it
   holds the descriptor, and may make the interface persistent.
 
 In the other cases the helper relays the packets behind the same calls:
 
-- where Nethertun does work in the device, for an emulated TAP interface,
-  route MTUs, or advertisements the interface ignores or takes routes
-  alone from;
+- where Nethertun does work in the device, for an emulated TAP interface, or
+  advertisements the interface ignores or takes routes alone from;
 - on macOS, where whoever holds a native TAP interface's BPF device could
   bind it to any interface;
 - on iOS, between an app and its extension;
@@ -574,8 +645,10 @@ has one and emulated elsewhere, and `Tap::mode` says which it got.
 from them alone. By default Linux answers on any interface for the addresses
 of all, which would tell the TAP interface's network of the machine's other
 addresses. Nethertun sets `arp_ignore` to 1 and `arp_announce` to 2 for the
-interface. Where `/proc/sys` is read-only, as in an ordinary container, the
-interface is made all the same, and keeps the kernel's settings.
+interface. Where the system refuses that, as with the read-only `/proc/sys` of an
+ordinary container, the interface is made all the same, and keeps the kernel's
+settings. A program that depends on them reads the two files in
+`/proc/sys/net/ipv4/conf/<name>/`.
 
 The emulator finds a packet's next hop by its destination alone, so a
 route in a table of its own, or scoped, fails with `Unsupported` through
@@ -755,8 +828,10 @@ earlier write still waits for the driver.
 - **One row, one route.** These fail with `Refused`:
   - a second route on the same interface and gateway, of another scope or
     preference;
-  - a preferred route on a row the system holds already, since Nethertun sets no
-    metric on the system's rows;
+  - a preferred, reserve or scoped route on a row the system holds already, since
+    Nethertun does not make another's row its own;
+  - a direct route where another program has one through a gateway, to the same
+    destination on the same interface;
   - a route on a row a running program holds in reserve or scoped.
 - **Metrics.** A route in reserve takes a metric below 9500, and a
   scoped route one from 9500. Either fails with `Refused` where the
@@ -802,17 +877,26 @@ into it.
 - **One route to a destination.** A tunnel holds one, so a description
   that names a route in reserve beside another route to its destination
   fails with `Unsupported`.
-- **Its end.** When the interface drops, the tunnel stays the app's, with
-  the settings Nethertun gave it cleared.
+- **Its end.** On Apple's systems the tunnel stays the provider's when the
+  interface drops, with the settings Nethertun gave it cleared. On Android it
+  goes.
 - **Route settings.** The routes' gateways, preferences and MTUs are
   kept as described, and Nethertun holds the tunnel's packets to the
   MTUs.
 
 ### iOS and Network Extensions
 
-A packet tunnel provider holds one interface at a time. `Tun::create` and
-`apply` return once the provider has taken the settings, and an interface
-that drops takes its settings from the provider.
+- **One interface.** A packet tunnel provider holds one at a time.
+- **Waiting.** `Tun::create` and `apply` give the provider up to 5 s to take the
+  settings, and the system up to 5 s more to show them. `close` and dropping the
+  interface give it 5 s to clear them.
+- **Threads.** The provider's answer may come on any dispatch queue. Make these
+  calls on a thread of the program's own, never on a queue where that answer
+  would wait for them.
+- **Linking.** An iOS app that links the Rust code as a static library needs the
+  linker flag `-lresolv`.
+- **The folder of a handover**, `Setup::with_handover_folder`, has a path of at
+  most 86 bytes.
 
 ### Android
 

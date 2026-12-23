@@ -37,7 +37,7 @@ cargo xtask ci        # what every change must pass
 | The Windows code | `cargo xtask mingw`, and [the tests on Windows](#windows) |
 | The macOS code | [The tests on macOS](#macos) |
 | The Android code | `cargo xtask android` |
-| The iOS code | `cargo xtask ios`, or `cargo xtask ios --build` without a device |
+| The iOS code | `cargo xtask ios`, or `cargo xtask ios --build` without a device. Where the change is in how the tunnel follows the system's routes, `cargo xtask ios --network` too, with someone at the device |
 | What a system supports | `cargo xtask table` |
 
 Run what your machine can: `ci` everywhere, `linux` and `mingw` with
@@ -51,7 +51,7 @@ A change to any system is ready when the suite passes on every one.
 
 | Command | What it does | Needs |
 |---------|--------------|-------|
-| `cargo xtask ci` | Formatting, clippy, tests, documentation and the oldest Rust, for every target | The targets |
+| `cargo xtask ci` | Formatting and the tests on this system, and clippy, the documentation and the oldest Rust for every target | The targets |
 | `cargo xtask ci --host` | The same for this system alone | The oldest Rust |
 | `cargo xtask targets` | Installs the oldest Rust and the targets | `rustup` |
 | `cargo xtask linux` | Clippy, every test and every example on Linux, in containers | Docker |
@@ -77,7 +77,7 @@ What `cargo xtask ci` checks:
 It fails where a target is not installed. The targets are listed in
 `xtask/src/main.rs`: one for each system the crate serves, and FreeBSD. The
 crate does not serve FreeBSD, but every type and function still builds
-there and fails with `Unsupported`.
+there, and what needs the system fails with `Unsupported`.
 
 What `cargo xtask gate` asks for: a tag that is `v` and the version, a dated
 entry in the changelog, and a package that omits `publish` or sets it to
@@ -179,6 +179,7 @@ NETHERTUN_IOS_DEVICE=<udid> NETHERTUN_IOS_TEAM=<team> cargo xtask ios
 | none | Runs the whole suite in the VPN app of `tests/ios`, then uninstalls it |
 | `--build` | Builds the app unsigned, and runs nothing |
 | `--network` | Runs the checks of a change of network and of sleep instead, which ask you to act on the device |
+| `--keep` | Leaves the app on the device after the run |
 
 You need macOS with Xcode and the target `aarch64-apple-ios`. A run also
 needs a device in Developer Mode and a team of the Apple Developer Program:
@@ -299,8 +300,9 @@ First see whether the crate can emulate what a system lacks. Then:
 4. Add it to `CAPABILITIES` in `tests/suite/scenarios.rs`.
 5. Write its own test in `tests/suite/capabilities.rs`: do what it names and
    look for the effect in the system, or check the refusal where the system
-   lacks it. List it in `ALL` there, and in `capability_tests!` of
-   `tests/suite.rs` as `capability_` and its name.
+   lacks it. List it in `ALL` of `tests/suite/scenarios.rs`, and in `capability_tests!` of
+   `tests/suite.rs` as `capability_` and its name, such as
+   `capability_close_interface`.
    `every_capability_has_a_test` fails without one.
 
 ### Change the table of features by platform
@@ -505,9 +507,13 @@ the crate's own steps fail, at points that exist only in the test build:
 ### Tests that change the machine
 
 Tests pass with no network. One that makes an interface, a route or a rule is
-`#[ignore]`d, and runs only where `NETHERTUN_CONTAINER` or `NETHERTUN_ROOT`
-is set: in the container of `cargo xtask linux`, or a virtual machine kept
-for it.
+`#[ignore]`d, and runs only where one of these is set:
+
+| Variable | Where it is set |
+|----------|-----------------|
+| `NETHERTUN_CONTAINER` | The container of `cargo xtask linux` |
+| `NETHERTUN_ROOT` | A virtual machine kept for the tests |
+| `NETHERTUN_READ_ONLY_SETTINGS` | The ordinary container of `cargo xtask linux`, whose `/proc/sys` is read-only, for the tests named `an_ordinary_container_…` |
 
 ## Commit messages
 
@@ -527,4 +533,6 @@ Why the change is made, where the first line does not say it.
   - the rest: `docs`, `examples`, `tests`, `xtask`, `deps`, `ci`.
 - **The order of routes**, a route's MTU and a reserve in a tunnel are
   `route`. The order of resolvers is `resolver`.
+- **`handle.rs`** is `tun` or `tap` where it concerns one, and `iface`
+  otherwise. **`notify.rs`** is `device`.
 - **A change to the whole crate** names no area.

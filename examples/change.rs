@@ -1,7 +1,9 @@
 //! Changes a running interface while another thread reads its packets:
 //! `apply` takes a new description, does only what differs, and leaves the
-//! interface as it was where a step fails. `close` then ends the reader. The errors mean the same on
-//! every system, so the program decides by their kind.
+//! interface as it was where a step fails. With the description the interface
+//! holds, it puts right what another program changed. `close` then ends the
+//! reader. The errors mean the same on every system, so the program decides by
+//! their kind.
 //!
 //! Makes an interface, so run it as root, or as an administrator on
 //! Windows: `cargo run --example change`
@@ -25,7 +27,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     Ok(n) => println!("read {n} bytes"),
                     // The interface was closed.
                     Err(e) if e.kind() == ErrorKind::Stopped => break,
-                    Err(e) => eprintln!("{e}"),
+                    // The device is gone, or failed.
+                    Err(e) => break eprintln!("{e}"),
                 }
             }
         });
@@ -51,6 +54,8 @@ fn change(tun: &Tun, system_mtu: u32) -> Result<(), Box<dyn std::error::Error>> 
         Err(e) if e.kind() == ErrorKind::Refused => println!("refused: {e}"),
         other => other?,
     }
+    // Whatever another program changed of the interface is put right.
+    tun.apply(&tun.config())?;
     // The route goes again, and the MTU goes back to the system's.
     tun.apply(&tun.config().without_route(office).with_mtu(system_mtu))?;
     Ok(())

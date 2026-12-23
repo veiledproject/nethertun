@@ -11,10 +11,11 @@ use crate::iface::{Interface, Owned};
 /// The program reads the packets the system sends to the interface, and the
 /// system receives those the program writes.
 ///
-/// The interface goes when the `Tun` drops, with its addresses and the
-/// routes through it, unless something else holds it, such as an engine
-/// that took its descriptor through a [`crate::Handover`] on Linux: see the
-/// [reference](mod@crate::reference#the-descriptor-or-a-relay).
+/// The interface goes when the `Tun` drops or is closed, with its addresses
+/// and the routes through it. On Linux a process that gave up the right to
+/// remove it leaves it to the last holder of its device, such as an engine that
+/// took the descriptor through a [`crate::Handover`]: see the
+/// [reference](mod@crate::reference#closing).
 #[derive(Debug)]
 pub struct Tun {
     interface: Owned,

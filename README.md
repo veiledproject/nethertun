@@ -41,7 +41,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 - TUN for IP packets, TAP for Ethernet frames
 - Addresses, MTU, routes and DNS servers in one `Config`
-- Changes to a running interface with `apply`, and `close` from any thread
+- Changes to a running interface with `apply`, which also repairs what
+  another program changed, and `close` from any thread
 
 **Direct the traffic**
 
@@ -53,8 +54,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 **Leave the system clean**
 
-- Every change read back, and undone if it fails part way
-- What a crashed run left, removed by the next run with the same `Tag`
+- Every description read back, and undone if it fails part way
+- What a crashed run left, removed by the next run with the same `Tag`, or by
+  `Tag::clean_up`
 - Packets handled in a process without the system's rights
 
 **Write it once**
@@ -81,7 +83,7 @@ A VPN client's interface to a company's network:
 ```rust,no_run
 use std::net::UdpSocket;
 
-use nethertun::{Capability, Config, Resolvers, Route, Tun, supported};
+use nethertun::{Capability, Config, Resolvers, Route, Tag, Tun, supported};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     // One domain's names go to the tunnel's DNS server where the system
@@ -92,13 +94,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         resolvers.preferred()
     };
-    let config = Config::new("tun0")
+    let mut config = Config::new("tun0")
+        // The next run removes what a killed one left.
+        .with_tag(Tag::new(201)?)
         .with_address("10.9.0.2/24".parse()?)
         // Taken over any route of the system's own to the same network.
         .with_route(Route::new("10.8.0.0/16".parse()?).preferred())
         // Taken only where the system has no route of its own there.
-        .with_route(Route::new("10.0.0.0/8".parse()?).reserve())
-        .with_resolvers(resolvers);
+        .with_route(Route::new("10.0.0.0/8".parse()?).reserve());
+    // A few Linux systems let no program set them.
+    if supported(Capability::SetResolvers) {
+        config = config.with_resolvers(resolvers);
+    }
     let tun = Tun::create(&config)?;
 
     // The connection that carries the tunnel stays on the uplink.
@@ -115,10 +122,12 @@ scenarios on every system to hold them to the same effect.
 
 The core comes first and works on every system. Special cases come last.
 
-✅ works, and ❌ fails with the error kind `Unsupported`, except that
-asking for a name is never an error. A number points to a note below the
-table. The flag is a variant of `Capability`, which a program can ask for
-at run time, as in `supported(Capability::SetResolvers)`.
+✅ works, and ❌ fails with the error kind `Unsupported`, with two exceptions:
+a valid name is ignored where the system names interfaces itself, and
+`resolver::list` leaves out the servers of some domains where it cannot read
+them. A number points to a note below the table. The flag is a variant of
+`Capability`, which a program can ask for at run time, as in
+`supported(Capability::SetResolvers)`.
 
 | Feature | Flag in `Capability` | Linux | macOS | Windows | Android | iOS |
 |---------|------|:-----:|:-----:|:-------:|:-------:|:---:|
@@ -141,7 +150,7 @@ at run time, as in `supported(Capability::SetResolvers)`.
 | Keep a route in reserve, after the system's own | `ReserveRoutes` | ✅ | ✅¹¹ | ✅ | ✅¹² | ✅¹² |
 | Choose whether the interface's network comes before the machine's | `PreferNetworks` | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Give a route to the sockets bound to the interface alone | `ScopeRoutes` | ✅¹³ | ✅¹⁴ | ✅¹⁵ | ✅¹⁶ | ✅¹⁷ |
-| Put its DNS servers before those of other interfaces | `PreferResolvers` | ✅ | ✅¹⁸ | ✅ | ✅ | ✅ |
+| Put its DNS servers before those of other interfaces | `PreferResolvers` | ✅³ | ✅¹⁸ | ✅ | ✅ | ✅ |
 | Give a route an MTU of its own | `SetRouteMtus` | ✅ | ✅¹⁹ | ✅¹⁹ | ✅¹⁹ | ✅¹⁹ |
 | Set the MAC address of a TAP interface | `SetMac` | ✅ | ✅ | ✅²⁰ | ✅ | ✅ |
 | Hand the interface over to another process | `HandOverDevice` | ✅²¹ | ✅²² | ✅²³ | ✅²⁴ | ✅²⁵ |
@@ -189,7 +198,8 @@ at run time, as in `supported(Capability::SetResolvers)`.
    Extension's packet tunnel, the provider's own sockets leave outside
    the tunnel already.
 6. The socket enters the interface for any IPv4 destination, whatever
-   routes it has.
+   routes it has. It takes Linux 5.1, and before 5.7 another right: see
+   [Rights on Linux](REFERENCE.md#rights-on-linux).
 7. To the system's network on that interface. A socket bound to the
    program's own tunnel enters it for any IPv4 destination, whatever
    routes it has, from Linux 5.7; before that, one no route of the
@@ -209,7 +219,7 @@ at run time, as in `supported(Capability::SetResolvers)`.
     its destination through another interface, and puts it in when the
     system has none.
 13. Through a routing table and rule of Nethertun's own for the
-    interface.
+    interface, whose index is at most 65535.
 14. Where the program is not set up with a Network Extension's packet
     tunnel, every route of whose tunnel serves every socket. Through the
     primary interface, the one of the system's first default route,
@@ -221,9 +231,10 @@ at run time, as in `supported(Capability::SetResolvers)`.
     there otherwise. Where that route leaves by the same interface, or
     none covers the destination, other sockets take the scoped route
     too.
-16. Of IPv4, from Linux 5.7; one of IPv6 fails with `Unsupported`. Bound
-    sockets enter the tunnel with or without this one. Nethertun keeps
-    it from every other socket, and `route::list` leaves it out.
+16. Where the kernel is Linux 5.7 or later, and of IPv4: one of IPv6
+    fails with `Unsupported`. Bound sockets enter the tunnel with or
+    without this one. Nethertun keeps it from every other socket, and
+    `route::list` leaves it out.
 17. Bound sockets enter the tunnel by a route of iOS's own, with or
     without this one. Nethertun keeps this one from every other socket,
     and `route::list` shows iOS's in its place.
@@ -236,9 +247,9 @@ at run time, as in `supported(Capability::SetResolvers)`.
 20. A running TAP adapter takes a new MAC by restarting beneath the
     program's device.
 21. The device's descriptor passes to the engine. Where Nethertun does
-    work in the device, for an emulated TAP interface, route MTUs, or
-    advertisements the interface ignores or takes routes alone from, the
-    helper relays the packets through a pair of sockets instead.
+    work in the device, for an emulated TAP interface, or advertisements
+    the interface ignores or takes routes alone from, the helper relays
+    the packets through a pair of sockets instead.
 22. The helper relays the packets through a pair of sockets, behind the
     same calls.
 23. Wintun lets no session be handed on, so the helper relays the
@@ -305,13 +316,13 @@ or change its routes.
 |---------|---------------|
 | [`capabilities`](examples/capabilities.rs) | What a program can do on this system, asked at run time |
 | [`echo`](examples/echo.rs) | A TUN interface that answers pings to an address behind it |
-| [`tap`](examples/tap.rs) | A TAP interface, native or emulated, and its Ethernet frames |
+| [`tap`](examples/tap.rs) | A TAP interface, native or emulated, and its Ethernet frames for a minute |
 | [`full_tunnel`](examples/full_tunnel.rs) | The default routes and every name through a tunnel for three seconds, its own connection on the uplink |
 | [`split_tunnel`](examples/split_tunnel.rs) | Some networks and one domain's names through a tunnel |
 | [`failover`](examples/failover.rs) | A preferred route through one tunnel and a route in reserve through another |
-| [`change`](examples/change.rs) | A running interface changed and closed while another thread reads it, and an error by its kind |
+| [`change`](examples/change.rs) | A running interface changed, repaired and closed while another thread reads it, and an error by its kind |
 | [`uplink_route`](examples/uplink_route.rs) | A route, a bound socket and resolvers through the machine's uplink |
-| [`router`](examples/router.rs) | Forwarding, and the routes alone of router advertisements |
+| [`router`](examples/router.rs) | An interface set up to forward, and to take routes alone from router advertisements |
 | [`follow_uplink`](examples/follow_uplink.rs) | The default routes, read again whenever they change |
 | [`handover`](examples/handover.rs) | A helper hands the device to an engine without its rights, which reads one packet |
 | [`async_task`](examples/async_task.rs) | An async task waiting on a device and a route watch, with no runtime |
@@ -325,15 +336,15 @@ cargo run --example capabilities
 | Platform | A TUN interface is | A native TAP interface is | What it needs |
 |--------|--------------------|---------------------------|---------------|
 | Linux | The kernel's TUN device | The kernel's TAP device | `CAP_NET_ADMIN`, which root holds |
-| macOS | A utun | A pair of `feth` interfaces | root |
-| Windows | A Wintun adapter | A `tap-windows6` adapter | An administrator, and `wintun.dll` |
+| macOS | A utun | A pair of `feth` interfaces | root, or a Network Extension |
+| Windows | A Wintun adapter | A `tap-windows6` adapter | An administrator, and `wintun.dll` or, for native TAP, the driver |
 | Android | The app's `VpnService` tunnel | None, so it is emulated | A VPN app the user allows |
 | iOS | The app's packet tunnel | None, so it is emulated | A Network Extension |
 
 - **Windows.** Ship `wintun.dll` beside the program, or carry it in the
-  binary and give it to `nethertun::setup`. A native TAP interface also
-  needs OpenVPN's driver, which `install_tap_driver` installs.
-- **Android and iOS.** The app gives `nethertun::setup` the tunnel the
+  binary and give it to `nethertun::setup`. A native TAP interface needs
+  OpenVPN's driver instead, which `install_tap_driver` installs.
+- **Android, iOS and Network Extensions.** The app gives `nethertun::setup` the tunnel the
   system handed it, once at its start. The rest of the code is the same.
 - **Linux services.** A service that does not run as root also needs a
   folder of its own, `/run/nethertun`: see

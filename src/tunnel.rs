@@ -150,8 +150,8 @@ impl SystemTunnel {
     /// [`SystemTunnel::with_remote`]. Every other system ignores the
     /// tunnel, and retains nothing.
     ///
-    /// [`crate::Tun::create`], [`crate::Tun::apply`] and dropping the
-    /// interface hand the provider its settings, and wait up to five
+    /// [`crate::Tun::create`], [`crate::Tun::apply`], [`crate::Tun::close`] and
+    /// dropping the interface hand the provider its settings, and wait up to five
     /// seconds for its completion handler to run. Make those calls on a
     /// thread or dispatch queue of the program's own, never on one where
     /// the system may deliver that handler, which could not run while the

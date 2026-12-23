@@ -16,9 +16,14 @@ macro_rules! interface_handle {
             /// change may remain.
             ///
             /// What another program changed of the interface counts as a
-            /// difference: an address, route or MTU of `config` that the
-            /// system holds no longer is given again. To put the interface
-            /// right alone, apply the description it holds.
+            /// difference: an address, route, MTU, MAC, forwarding or setting of
+            /// local names of `config` that the system holds no longer is given
+            /// again. To put the interface right alone, apply the description it
+            /// holds. The tunnel of an app is the system's to keep, and is left
+            /// as the system has it.
+            ///
+            /// On Linux the routing rules the crate's routes need are put back
+            /// too, and stay where the change then fails.
             ///
             /// # A route that changes
             ///
@@ -32,8 +37,10 @@ macro_rules! interface_handle {
             /// before you drop the old. On Windows the two must also differ in
             /// their gateway or interface: Windows keeps one route to a
             /// destination through one interface and gateway, and refuses a
-            /// second there with [`crate::ErrorKind::Refused`]. Where neither
-            /// can differ, the change leaves that moment.
+            /// second there with [`crate::ErrorKind::Refused`]. A direct route
+            /// added beside one through a gateway still leaves that moment
+            /// there, since Windows takes the direct one only while the other is
+            /// away. Where neither can differ, the change leaves it too.
             ///
             /// # Errors
             #[doc = concat!(
@@ -44,6 +51,7 @@ macro_rules! interface_handle {
             /// - [`crate::ErrorKind::InvalidInput`] where `config` names another
             ///   interface or, for a TAP interface, asks for the other
             ///   [`crate::TapMode`];
+            /// - [`crate::ErrorKind::Stopped`] where the interface was closed;
             /// - [`crate::ErrorKind::Refused`] where it names a route the program
             ///   added through the interface with [`crate::route::add`] under
             ///   another tag, or, on Linux, where the calling thread is in
@@ -57,16 +65,19 @@ macro_rules! interface_handle {
             /// returns once the system has it no longer: its routes and
             /// resolvers are taken back, and its name is free for another.
             ///
-            /// Dropping the interface does the same. Close it where several
-            /// threads or tasks share it, so that none has to let go first:
+            /// Dropping the interface does the same, but cannot say what failed.
+            /// Close it where several threads or tasks share it, so that none
+            /// has to let go first:
             ///
-            /// - **A read or a wait in progress ends** with
-            ///   [`crate::ErrorKind::Stopped`], and an async task that waits is
-            ///   woken to hear it.
+            /// - **A read or write in progress ends** with
+            ///   [`crate::ErrorKind::Stopped`].
+            /// - **A wait in progress ends**, and says the device is ready: the
+            ///   read after it fails with [`crate::ErrorKind::Stopped`]. An async
+            ///   task that waits is woken the same way.
             /// - **Every later call** that reads, writes, changes or asks the
             ///   system fails with [`crate::ErrorKind::Stopped`]. The
             ///   description, name and index it had can still be read.
-            /// - **A second call** does nothing.
+            /// - **A call after one that succeeded** does nothing.
             ///
             /// In an app's tunnel on iOS, or in a Network Extension on macOS,
             /// the interface itself is the provider's: this clears its settings
@@ -74,11 +85,15 @@ macro_rules! interface_handle {
             ///
             /// # Errors
             ///
-            /// Fails with [`crate::ErrorKind::TimedOut`] where the system still
-            /// has the interface after a few seconds, such as on Linux in a
-            /// process that gave up the right to remove it, while a read waits
-            /// or another process holds the device. The interface is closed to
-            /// the program all the same, and another call tries again.
+            /// The interface is closed to the program all the same, and another
+            /// call tries again what is left. Fails:
+            ///
+            /// - where the system refuses to take back a route or DNS servers, or
+            ///   the provider of an app's tunnel to clear its settings;
+            /// - with [`crate::ErrorKind::TimedOut`] where the system still has the
+            ///   interface 3 s after its device closed, such as on Linux in a
+            ///   process that gave up the right to remove it, while another
+            ///   process holds the device.
             ///
             /// # Examples
             ///
@@ -86,12 +101,18 @@ macro_rules! interface_handle {
             #[doc = concat!("use nethertun::{Config, ErrorKind, ", stringify!($ty), "};")]
             ///
             /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-            #[doc = concat!("let interface = ", stringify!($ty), "::create(&Config::new(\"nt0\"))?;")]
+            /// let config = Config::new("nt0").with_address("10.7.0.1/24".parse()?);
+            #[doc = concat!("let interface = ", stringify!($ty), "::create(&config)?;")]
             /// std::thread::scope(|s| {
             ///     s.spawn(|| {
             ///         let mut buf = [0; 65_549];
-            ///         while let Ok(n) = interface.read(&mut buf) {
-            ///             println!("{n} bytes");
+            ///         loop {
+            ///             match interface.read(&mut buf) {
+            ///                 Ok(n) => println!("{n} bytes"),
+            ///                 Err(e) if e.kind() == ErrorKind::Stopped => break,
+            ///                 // The device is gone, or failed.
+            ///                 Err(e) => break eprintln!("{e}"),
+            ///             }
             ///         }
             ///     });
             ///     std::thread::sleep(std::time::Duration::from_secs(60));
@@ -107,10 +128,11 @@ macro_rules! interface_handle {
             /// Returns whether the system forwards IPv4 and IPv6 packets between
             /// the interface and others.
             ///
-            /// On Linux, IPv4 by the interface's own setting, and IPv6 where it
-            /// is on for all interfaces or, from Linux 6.17, forced on for this
-            /// one; on macOS, where it is on at all; on Windows, where it is on
-            /// for this interface.
+            /// - **On Linux**, IPv4 by the interface's own setting, and IPv6 where
+            ///   it is on for all interfaces or, from Linux 6.17, forced on for
+            ///   this one.
+            /// - **On macOS**, where it is on for the system.
+            /// - **On Windows**, where it is on for this interface.
             ///
             /// # Errors
             ///

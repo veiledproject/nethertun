@@ -53,12 +53,13 @@ pub struct Resolvers {
 
 impl Resolvers {
     /// Returns resolvers that send every name to `servers`, asked in their
-    /// order. Each server must name one host. Unspecified addresses,
-    /// multicast addresses and the IPv4 limited broadcast are invalid.
+    /// order.
     ///
-    /// The set keeps up to [`MAX_SERVERS`] different servers. More than
-    /// that, or more than [`MAX_ENTRIES`] items including duplicates, ends
-    /// the reading of the iterator and makes the set invalid.
+    /// - **Each server names one host.** Unspecified addresses, multicast
+    ///   addresses and the IPv4 limited broadcast are invalid.
+    /// - **At most [`MAX_SERVERS`]** different ones. More than that, or more than
+    ///   [`MAX_ENTRIES`] items including duplicates, ends the reading of the
+    ///   iterator and makes the set invalid.
     pub fn new(servers: impl IntoIterator<Item = IpAddr>) -> Resolvers {
         let mut r = Resolvers::default();
         for (i, s) in servers.into_iter().enumerate() {
@@ -1083,9 +1084,9 @@ impl Tag {
         self.0
     }
 
-    /// Removes what an earlier run left under the tag, without making or
-    /// changing anything else: for a command that cleans up after a program
-    /// that was killed.
+    /// Removes what an earlier run left under the tag, without making an
+    /// interface: for a command that cleans up after a program that was killed,
+    /// or before a program's first lookup of a name.
     ///
     /// - The process takes the tag, as with any call that names it, and
     ///   holds it until it ends.
@@ -1094,6 +1095,8 @@ impl Tag {
     /// - It succeeds whether or not there was something to remove. What a run
     ///   recorded may have gone with its interface or a restart of the
     ///   machine, so the call does not say which.
+    /// - On Linux it also ends what any killed run of the crate left half done:
+    ///   an interface's `promote_secondaries`, and routing rules no route uses.
     ///
     /// # Errors
     ///
@@ -1249,7 +1252,8 @@ pub enum TapMode {
     /// EtherType, and which the system can put in a bridge of its own.
     ///
     /// On Linux it answers ARP for its own addresses alone, not for those of
-    /// the machine's other interfaces.
+    /// the machine's other interfaces, where the system
+    /// [lets the program set that](mod@crate::reference#tap-interfaces).
     ///
     /// Where the system has none, making it fails with
     /// [`ErrorKind::Unsupported`]: see [`crate::Capability::CreateNativeTap`].
@@ -1307,11 +1311,12 @@ impl Config {
         self
     }
 
-    /// Adds an address, with its prefix: `10.7.0.1/24` gives the
-    /// interface `10.7.0.1`, and the system routes `10.7.0.0/24` to it as
-    /// it does for any address it is given. A description may give each
-    /// address only one prefix length. To change it, remove the old
-    /// prefix with [`Config::without_address`] before adding the new one.
+    /// Adds an address, with its prefix.
+    ///
+    /// - **It brings its network**: `10.7.0.1/24` gives the interface `10.7.0.1`,
+    ///   and the system routes `10.7.0.0/24` to it, as for any address.
+    /// - **One prefix length for an address.** To change it, remove the old prefix
+    ///   with [`Config::without_address`] before adding the new one.
     #[must_use]
     pub fn with_address(mut self, address: Prefix) -> Config {
         if !self.addresses.contains(&address) {
@@ -1343,8 +1348,9 @@ impl Config {
     ///   program's one route of its preference to that destination.
     /// - It leaves alone the IPv6 link-local network, which each interface
     ///   has for itself, and an address without a network, such as a `/32`.
-    /// - Changing it on a running interface takes each address away for a
-    ///   moment, since the address and its route come together.
+    /// - Setting it on a running interface that had none, or taking it back,
+    ///   takes each such address away for a moment, since the address and its
+    ///   route come together. Changing one preference for another does not.
     ///
     /// # Examples
     ///
@@ -1370,7 +1376,8 @@ impl Config {
     ///
     /// It holds for the routes [`RouterAdvertisements::RoutesOnly`] takes.
     /// Without it, such a route comes before the system's own to the same
-    /// destination, as a route without a [`Preference`] does.
+    /// destination, as a route without a [`Preference`] does. A change of it on a
+    /// running interface holds for the routes taken already, too.
     ///
     /// **To keep a router from taking over the machine's own networks**, use
     /// [`Preference::Reserve`].

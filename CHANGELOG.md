@@ -13,49 +13,65 @@ supported Rust is not counted as breaking.
 ### Added
 
 - `Tun::close` and `Tap::close`, which take an interface away while other
-  threads or tasks wait on it.
-- `Config::with_network_preference`: whether the interface or the machine's
-  own comes first where both are in one network.
-- `Config::with_advertised_preference`: the same for routes from router
-  advertisements.
+  threads or tasks wait on it, and say what the system refused to give back.
+- `Config::with_network_preference`, `without_network_preference` and
+  `network_preference`: whether the interface or the machine's own comes
+  first where both are in one network.
+- `Config::with_advertised_preference`, `without_advertised_preference` and
+  `advertised_preference`: the same for routes from router advertisements.
+- `Config::without_local_names` and `is_without_local_names`, which keep the
+  system's lookups over LLMNR and Multicast DNS off the interface, on Linux
+  with systemd-resolved.
 - `Tag::clean_up`, which removes what a killed run left without making an
   interface.
-- `Config::without_local_names`, which keeps the system's lookups over LLMNR
-  and Multicast DNS off the interface, on Linux with systemd-resolved.
 - The capabilities `CloseInterface`, `PreferNetworks` and
   `DisableLocalNames`.
 
 ### Changed
 
-- `apply` puts right the addresses, routes and MTU of the interface that
-  another program changed, and the routing rules its routes need on Linux.
-- A native TAP interface on Linux answers ARP for its own addresses alone.
+- `apply` puts right what another program changed of the interface: its
+  addresses, routes, MTU, forwarding and lookups of local names, a native TAP
+  interface's MAC, and the routing rules its routes need on Linux. So a second
+  `apply` of a description with forwarding turns it on again after an
+  administrator turned it off. An app's tunnel is the system's to keep.
+- `resolver::list` fails where it cannot read a server, where it left the
+  server out, and for a file or a list past its bounds. On Linux with
+  systemd-resolved it also lists the servers of a plain `/etc/resolv.conf`,
+  and a link once for every name and once for its domains.
+- `supported` answers `PreferResolvers` as it does `SetResolvers` on Linux.
+- A native TAP interface on Linux answers ARP for its own addresses alone, and
+  asks from them alone, where the system lets the program set that.
 - The routing rules on Linux have priorities from 29000 to 30292, which a
   program can rely on.
-- `resolver::list` fails where the system names a server that cannot be read,
-  where it left the server out. On Linux with systemd-resolved it also lists
-  the servers of a plain `/etc/resolv.conf`.
 - The documentation is shorter and easier to scan. The reference is a page
   on docs.rs too, as the module `reference`.
 
 ### Fixed
 
+- A change that fails leaves out of its undoing what another program had
+  removed already, and puts back the MTU of each IP version, the link's state
+  and the lookups of local names as they were.
 - Making a native TAP interface with a MAC on Linux no longer fails now and
   then where udev gives the new link a MAC of its own at the same moment.
 - `supported` says that systemd-resolved does not run after it was stopped,
   where making an interface that needs it failed.
-- `route::list()` names the interface and gateway of a route through a next
-  hop object on Linux with `nexthop_compat_mode` off, where it gave
-  interface 0.
+- `route::list` and `route::defaults` name the interface and gateway of a route
+  through a next hop object on Linux with `nexthop_compat_mode` off, where they
+  gave interface 0. They fail where such an object cannot be read.
+- `route::list` tells the preference of a route an app's tunnel took from a
+  router advertisement.
 - An interface gives back an IPv4 address that is alone in its network where
   `/proc/sys` is read-only, as in an ordinary container on Linux.
 - An IPv6 route without a gateway, through a native TAP interface on macOS,
   reaches its destinations.
 - `route::add` of a direct route on Windows adds it where the program has a
-  route through a gateway to the same destination, where it reported success
-  and added nothing.
+  route through a gateway to the same destination, where it failed with
+  `Mismatch`. Beside another program's such route it fails with `Refused`.
+- An address on Windows leaves another program's route to its network alone.
 - With addresses in several networks, a route to one of them leaves from the
-  interface's address in it.
+  interface's address in it, on the interfaces the crate makes.
+- `system::set_forwarding` fails with `PermissionDenied` where Linux denies the
+  write, where it gave `Other`.
 
 ## [0.1.0] - 2026-12-23
 

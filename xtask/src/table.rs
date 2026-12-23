@@ -57,7 +57,7 @@ const NOTES: &[(&str, &str)] = &[
     ),
     (
         "linrelay",
-        "The device's descriptor passes to the engine. Where Nethertun does work in the device, for an emulated TAP interface, route MTUs, or advertisements the interface ignores or takes routes alone from, the helper relays the packets through a pair of sockets instead.",
+        "The device's descriptor passes to the engine. Where Nethertun does work in the device, for an emulated TAP interface, or advertisements the interface ignores or takes routes alone from, the helper relays the packets through a pair of sockets instead.",
     ),
     (
         "relay",
@@ -97,7 +97,7 @@ const NOTES: &[(&str, &str)] = &[
     ),
     (
         "linscope",
-        "Through a routing table and rule of Nethertun's own for the interface.",
+        "Through a routing table and rule of Nethertun's own for the interface, whose index is at most 65535.",
     ),
     (
         "winscope",
@@ -105,7 +105,7 @@ const NOTES: &[(&str, &str)] = &[
     ),
     (
         "droidscope",
-        "Of IPv4, from Linux 5.7; one of IPv6 fails with `Unsupported`. Bound sockets enter the tunnel with or without this one. Nethertun keeps it from every other socket, and `route::list` leaves it out.",
+        "Where the kernel is Linux 5.7 or later, and of IPv4: one of IPv6 fails with `Unsupported`. Bound sockets enter the tunnel with or without this one. Nethertun keeps it from every other socket, and `route::list` leaves it out.",
     ),
     (
         "iosscope",
@@ -172,7 +172,7 @@ const NOTES: &[(&str, &str)] = &[
     ),
     (
         "linbind",
-        "The socket enters the interface for any IPv4 destination, whatever routes it has.",
+        "The socket enters the interface for any IPv4 destination, whatever routes it has. It takes Linux 5.1, and before 5.7 another right: see [Rights on Linux](REFERENCE.md#rights-on-linux).",
     ),
     (
         "iosbind",
@@ -306,7 +306,7 @@ const ROWS: &[(&str, &str, Option<[Cell; 5]>)] = &[
     (
         "Put its DNS servers before those of other interfaces",
         "PreferResolvers",
-        Some([Y, y("providerorder"), Y, Y, Y]),
+        Some([y("resolved"), y("providerorder"), Y, Y, Y]),
     ),
     (
         "Give a route an MTU of its own",

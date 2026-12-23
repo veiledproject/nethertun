@@ -74,7 +74,8 @@ pub enum ErrorKind {
     /// What was waited for did not come in time, such as the other side of
     /// a handover or the system's answer.
     TimedOut,
-    /// The program stopped it, as [`crate::Handover::stop`] ends a send.
+    /// The program stopped it: [`crate::Tun::close`] closed the interface, or
+    /// [`crate::Handover::stop`] ended a send.
     Stopped,
     /// A failure no other kind names, such as an error of the system's
     /// device or a lock a panic poisoned; the message says what went wrong,

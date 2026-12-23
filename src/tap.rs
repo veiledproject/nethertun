@@ -14,10 +14,11 @@ use crate::iface::{Interface, Owned};
 /// It is the system's own TAP interface, or one the crate emulates over a TUN
 /// interface, as [`Config::with_tap_mode`] chooses: see [`TapMode`].
 ///
-/// The interface goes when the `Tap` drops, with its addresses and the
-/// routes through it, unless something else holds it, such as an engine
-/// that took its descriptor through a [`crate::Handover`] on Linux: see the
-/// [reference](mod@crate::reference#the-descriptor-or-a-relay).
+/// The interface goes when the `Tap` drops or is closed, with its addresses
+/// and the routes through it. On Linux a process that gave up the right to
+/// remove it leaves it to the last holder of its device, such as an engine that
+/// took the descriptor through a [`crate::Handover`]: see the
+/// [reference](mod@crate::reference#closing).
 #[derive(Debug)]
 pub struct Tap {
     interface: Owned,

@@ -350,10 +350,13 @@ pub(crate) fn order(routes: &mut [DefaultRoute]) {
 /// - [`crate::ErrorKind::TimedOut`] where another process's change of routes
 ///   holds past 5 s on Linux, macOS and Windows;
 /// - [`crate::ErrorKind::Unsupported`] where
-///   [`crate::Capability::ChangeRoutes`] is not supported, for a route in a
-///   table of its own where [`crate::Capability::UseRoutingRules`] is not, and
-///   for a route in a table of its own or scoped through an emulated TAP
-///   interface, whose emulator finds next hops in one table.
+///   [`crate::Capability::ChangeRoutes`] is not supported, and for a route:
+///   - in a table of its own, where [`crate::Capability::UseRoutingRules`] is
+///     not;
+///   - with an MTU, through an interface the program did not make, where
+///     [`crate::Capability::ChangeRouteMtus`] is not;
+///   - in a table of its own or scoped, through an emulated TAP interface, whose
+///     emulator finds next hops in one table.
 ///
 /// # Examples
 ///
@@ -518,10 +521,14 @@ fn room(interface: u32, route: &Route, what: &dyn Fn() -> String) -> Result<()> 
 /// **To take precedence and keep the system's routes**, add a
 /// [`Route::preferred`] one instead.
 ///
-/// The destination is never without a route on the way, but on macOS where a
-/// route through a gateway takes the place of a direct one, or the other way
-/// round: macOS cannot turn one into the other, so there it is without one for
-/// a moment.
+/// The destination is never without a route on the way, with two exceptions, for
+/// a moment each:
+///
+/// - **On macOS**, where a route through a gateway takes the place of a direct
+///   one, or the other way round, which macOS cannot turn into each other.
+/// - **On Windows**, where a direct route comes beside one of the program's
+///   through a gateway of the same interface, which Windows takes only while the
+///   other is away.
 ///
 /// # Errors
 ///
@@ -533,7 +540,7 @@ fn room(interface: u32, route: &Route, what: &dyn Fn() -> String) -> Result<()> 
 ///   afterwards, or holds another to the destination;
 /// - [`crate::ErrorKind::Unsupported`] where
 ///   [`crate::Capability::ChangeRoutes`] is not supported, and for a route in a
-///   table of its own or scoped where [`add`] fails so.
+///   table of its own, scoped or with an MTU where [`add`] fails so.
 ///
 /// Once the system took the route, what it took the place of stays gone, even
 /// where the call then fails.
