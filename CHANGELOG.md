@@ -8,7 +8,10 @@ in a way that breaks code raises the minor version (0.1 to 0.2), and a
 patch release (0.1.0 to 0.1.1) breaks nothing. Raising the oldest
 supported Rust is not counted as breaking.
 
-## [Unreleased]
+## [0.1.1] - 2026-12-23
+
+Interfaces close from any thread, choose their order against the machine's own
+networks, and are repaired by `apply`.
 
 ### Added
 

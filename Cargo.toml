@@ -1,6 +1,6 @@
 [package]
 name = "nethertun"
-version = "0.1.0"
+version = "0.1.1"
 description = "Virtual network interfaces (TUN and TAP) with the same API on Linux, macOS, Windows, Android and iOS"
 edition = "2024"
 rust-version = "1.92"
