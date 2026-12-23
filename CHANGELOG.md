@@ -8,6 +8,33 @@ in a way that breaks code raises the minor version (0.1 to 0.2), and a
 patch release (0.1.0 to 0.1.1) breaks nothing. Raising the oldest
 supported Rust is not counted as breaking.
 
+## [0.1.3] - Unreleased
+
+One call undoes what a program set up, before it ends on a signal. Reading a
+busy tunnel on macOS takes a fifth of the time.
+
+### Added
+
+- `Tag::undo`, which closes the interfaces and takes back the routes,
+  addresses, DNS servers, rules and forwarding the process set up with the
+  tag, while its other threads work. The tag has then ended for the process:
+  later calls with it, `Tag::clean_up` included, fail with `Stopped`.
+- The capability `UndoRun`, which every system has.
+- `Route::beside_default`: the routes that take a default route's packets and
+  leave the system's default route as it is.
+- `Tap::answers_only_for_itself`, which tells whether Linux refused the ARP
+  settings that keep the machine's other addresses from a native TAP
+  interface's network.
+- `SystemResolvers::own`, which marks the DNS servers this process set.
+- The example `shut_down`.
+
+### Changed
+
+- `apply` gives an interface its DNS servers again where the system lost them.
+  Those another program put in their place stay.
+- On macOS, four packets of a TUN interface wait to be read, where it was one,
+  and neither a read nor a write copies the packet.
+
 ## [0.1.2] - 2026-12-23
 
 Interfaces on Linux can be changed while systemd-resolved is stopped.

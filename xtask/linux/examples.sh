@@ -3,9 +3,10 @@
 # echo example answers a ping through its interface, the handover example
 # hands its device from the helper to an engine running as `nobody`, the
 # async example ends once its task has read a packet, the change example
-# ends once it has closed its interface, the uplink example holds its
-# route until its input ends and then takes it back, and each other
-# long-running example must still be running after three seconds.
+# ends once it has closed its interface, the shut_down example must leave no
+# route and end its reader, the uplink example holds its route until its
+# input ends and then takes it back, and each other long-running example
+# must still be running after three seconds.
 set -eu
 cargo build --examples --locked
 bin="$CARGO_TARGET_DIR/debug/examples"
@@ -30,6 +31,9 @@ runs() {
 "$bin/capabilities"
 timeout 10 "$bin/async_task" >/dev/null
 timeout 10 "$bin/change" >/dev/null
+said=$(timeout 10 "$bin/shut_down")
+echo "$said" | grep -qx 'the route is there: false'
+echo "$said" | grep -qx 'the reader was told: true'
 
 "$bin/echo" >/dev/null &
 echo=$!

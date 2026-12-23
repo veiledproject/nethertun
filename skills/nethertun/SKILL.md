@@ -20,7 +20,10 @@ program you change breaks one, fix that too, or tell the user.
    and DNS servers. Ctrl-C, `SIGTERM` and `std::process::exit` end a
    program without it, which can leave the machine without its own
    default route or with a DNS server that is gone. Handle the signals,
-   let the loops end, and return from `main`.
+   let the loops end, and return from `main`. Where the program cannot
+   return, such as before `std::process::exit`, call `tag.undo()` first: it
+   takes back everything set up with the tag, whichever thread holds it. Call
+   it from a thread, not in the signal handler.
 2. **Give the description a tag**, `with_tag(Tag::new(201)?)`, with a
    number of the program's own from 201 to 254. The next run then removes what
    a killed run left. One running process at a time holds a tag.

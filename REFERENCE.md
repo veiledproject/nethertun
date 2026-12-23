@@ -52,7 +52,9 @@ description the interface holds, `tun.apply(&tun.config())`, it does that alone.
   description that is gone or different, and local names turned on again.
 - **Routing rules on Linux** that the routes of the process need. They stay
   where the call then fails.
-- **DNS servers** are set again only where the description changes them.
+- **DNS servers** that are gone from the system are given again. Those another
+  program changed or put in their place stay, as do those the program removed
+  itself with `resolver::remove`.
 - **An app's tunnel** is not repaired: the system or the provider holds its
   settings, and is given them again only where they change.
 
@@ -105,6 +107,23 @@ interface no longer.
   removal included, waits at most 5 s for another process's change to end, and
   then fails with `TimedOut`. On macOS and Windows a removal of a route the
   process holds nothing of waits for no other process.
+
+### Undoing everything at once
+
+`Tag::undo` takes back all that the process set up with the tag: interfaces,
+routes, addresses, DNS servers, routing rules and forwarding.
+
+- **Interfaces** close as `close` does it, whichever thread holds them.
+- **The tag has ended** for the process. Every later call with it fails with
+  `Stopped`, `Tag::clean_up` included, so nothing is added behind the undoing.
+- **A call in progress** with the tag on another thread ends first. After 30 s
+  `undo` fails with `TimedOut`.
+- **What the system refuses.** Every other step is still taken, and the first
+  failure is returned. Another call tries again what is left.
+- **What stays** is what the process set up without a tag or with another one,
+  and what an earlier run left where this process never used the tag.
+- **On Linux**, a thread in another network namespace than the one the process
+  changes gets `Refused`.
 
 ## Tags and cleanup after a crash
 
@@ -194,6 +213,23 @@ The program gives one of each. Each system holds the order its own way:
 - **Android and iOS**: a tunnel takes all its routes over the system's,
   and Nethertun holds a route in reserve out of it while the system has
   its own.
+
+### Leaving the system's default route alone
+
+A preferred default route changes the system's own on macOS and, by its metric,
+sometimes on Windows. If the program is killed, that stays until the next run
+with the tag. `Route::beside_default` gives routes that change nothing of it,
+since each is more specific.
+
+- **What they take.** All of IPv4 but `0.0.0.0/8`, in 8 routes, and all of IPv6
+  but `::/10`, in 10. No host of the internet is in the two ranges left out.
+- **What they leave** follows the system's default route. A program that must
+  let nothing past the tunnel blocks it.
+- **Why not two halves.** On macOS a socket bound to the uplink finds the
+  uplink's default route by the address zero. A route of the tunnel's to that
+  address, such as `0.0.0.0/1`, leaves the socket with no route.
+- **Another program's default route** comes after these, preferred or not.
+- **`route::defaults`** does not list them.
 
 ### Networks of the interface's addresses
 
@@ -366,6 +402,9 @@ reads those for some domains alone on Linux, macOS and Windows.
 - **On Windows** the rules are those of Group Policy where it has the Name
   Resolution Policy Table, since Windows then ignores the local ones.
 - **A link asked for every name and for some domains** is there twice.
+- **The program's own** are marked in `SystemResolvers::own`: those this process
+  set, in a description or with `resolver::set`. Those of another process are
+  not marked, even with the same tag. On Android and iOS they are the tunnel's.
 
 It also fails for a source past these bounds:
 
@@ -657,8 +696,7 @@ of all, which would tell the TAP interface's network of the machine's other
 addresses. Nethertun sets `arp_ignore` to 1 and `arp_announce` to 2 for the
 interface. Where the system refuses that, as with the read-only `/proc/sys` of an
 ordinary container, the interface is made all the same, and keeps the kernel's
-settings. A program that depends on them reads the two files in
-`/proc/sys/net/ipv4/conf/<name>/`.
+settings. `Tap::answers_only_for_itself` tells a program which of the two it is.
 
 The emulator finds a packet's next hop by its destination alone, so a
 route in a table of its own, or scoped, fails with `Unsupported` through

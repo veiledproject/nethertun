@@ -1522,7 +1522,17 @@ fn resolvers_take_effect_at_once_and_start_no_process() {
             assert_eq!(lookup("a.nt-lookup.example"), None);
             resolver::set(index(), &set("127.0.0.53"), tag).unwrap();
             // A name the system had not found is found.
-            assert_eq!(lookup("a.nt-lookup.example").unwrap(), "100.64.7.1");
+            if lookup("a.nt-lookup.example").as_deref() != Some("100.64.7.1") {
+                let begun = Instant::now();
+                let found = loop {
+                    let found = lookup("a.nt-lookup.example");
+                    if found.is_some() || begun.elapsed() > Duration::from_secs(10) {
+                        break found;
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                };
+                panic!("nothing at first, {found:?} after {:?}", begun.elapsed());
+            }
             resolver::set(index(), &set("127.0.0.54"), tag).unwrap();
             assert_eq!(lookup("b.nt-lookup.example").unwrap(), "100.64.7.2");
             assert_eq!(lookup("nt-lookup.example").unwrap(), "100.64.7.2");
@@ -1566,6 +1576,34 @@ fn resolvers_take_effect_at_once_and_start_no_process() {
         supervised(NAME, case, STUCK);
         assert_eq!(nrpt_holds("nt-lookup.example"), case == "leaves", "{case}");
     }
+}
+
+#[test]
+#[ignore = "needs an administrator, and wintun.dll beside the test"]
+fn resolvers_the_system_lost_come_back_with_the_description() {
+    use nethertun::{Resolvers, Tag, resolver};
+    if !as_admin() {
+        return;
+    }
+    let tag = Tag::new(209).unwrap();
+    let config = Config::new("nt-lost0")
+        .with_address("100.118.0.5/24".parse().unwrap())
+        .with_tag(tag)
+        .with_resolvers(
+            Resolvers::new(["192.0.2.57".parse().unwrap()]).with_domain("nt-lost.example"),
+        );
+    let tun = Tun::create(&config).unwrap();
+    assert!(nrpt_holds("nt-lost.example"));
+    outside(
+        "Get-DnsClientNrptRule | Where-Object { $_.Namespace -contains '.nt-lost.example' } | Remove-DnsClientNrptRule -Force",
+    );
+    assert!(!nrpt_holds("nt-lost.example"));
+    tun.apply(&config).unwrap();
+    assert!(nrpt_holds("nt-lost.example"));
+    // Those the program removed itself stay away.
+    resolver::remove(tun.index(), Some(tag)).unwrap();
+    tun.apply(&config).unwrap();
+    assert!(!nrpt_holds("nt-lost.example"));
 }
 
 /// Returns whether the system's policy table holds a rule for `namespace`.

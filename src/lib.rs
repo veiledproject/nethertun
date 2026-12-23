@@ -34,6 +34,7 @@
 //! | Keep a connection outside the tunnel | [`Tun::protect`] | [Reaching the uplink](guide#reaching-the-uplink) |
 //! | Read packets, blocking or async | [`Tun::read`], [`Device::poll_readable`] | [Packets](guide#reading-and-writing-packets), [async](guide#reading-in-an-async-program) |
 //! | Change an interface while it runs | [`Tun::apply`] | [Changing a running interface](guide#changing-a-running-interface) |
+//! | Undo everything before the program ends | [`Tag::undo`] | [Ending the program](guide#ending-the-program) |
 //! | Carry Ethernet frames | [`Tap`] | [TAP interfaces](guide#tap-interfaces) |
 //! | Run the packet loop without administrator rights | [`Handover`] | [Splitting a program](guide#splitting-a-program-by-its-rights) |
 //! | Read, change and watch the system's network | [`route`], [`resolver`], [`system`], [`rule`] | [Reading the system](guide#reading-the-system) |
@@ -67,7 +68,8 @@
 //!   source is what the system reported.
 //! - **Dropping cleans up.** When a [`Tun`] or [`Tap`] drops, its interface goes,
 //!   with its addresses, routes and DNS servers. [`Tun::close`] does the same
-//!   from any thread, and says what failed.
+//!   from any thread, and says what failed. For a program that ends without its
+//!   destructors, [`Tag::undo`] does it for all of them at once.
 //! - **So does the next run after a crash.** Give the description a [`Tag`], and
 //!   the next run removes what a killed one left.
 //! - **Share it between threads.** Every handle is `Send` and `Sync`: one thread

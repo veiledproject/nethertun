@@ -55,6 +55,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 **Leave the system clean**
 
 - Every description read back, and undone if it fails part way
+- Everything a run set up, undone by one call, `Tag::undo`, before it ends
 - What a crashed run left, removed by the next run with the same `Tag`, or by
   `Tag::clean_up`
 - Packets handled in a process without the system's rights
@@ -322,6 +323,7 @@ or change its routes.
 | [`split_tunnel`](examples/split_tunnel.rs) | Some networks and one domain's names through a tunnel |
 | [`failover`](examples/failover.rs) | A preferred route through one tunnel and a route in reserve through another |
 | [`change`](examples/change.rs) | A running interface changed, repaired and closed while another thread reads it, and an error by its kind |
+| [`shut_down`](examples/shut_down.rs) | Everything the program set up undone in one call, while a thread still reads |
 | [`uplink_route`](examples/uplink_route.rs) | A route, a bound socket and resolvers through the machine's uplink |
 | [`router`](examples/router.rs) | An interface set up to forward, and to take routes alone from router advertisements |
 | [`follow_uplink`](examples/follow_uplink.rs) | The default routes, read again whenever they change |

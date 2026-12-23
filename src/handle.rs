@@ -18,9 +18,10 @@ macro_rules! interface_handle {
             /// What another program changed of the interface counts as a
             /// difference: an address, route, MTU, MAC, forwarding or setting of
             /// local names of `config` that the system holds no longer is given
-            /// again. To put the interface right alone, apply the description it
-            /// holds. The tunnel of an app is the system's to keep, and is left
-            /// as the system has it.
+            /// again, and so are DNS servers the system lost. Those another
+            /// program put in their place stay. To put the interface right
+            /// alone, apply the description it holds. The tunnel of an app is
+            /// the system's to keep, and is left as the system has it.
             ///
             /// On Linux the routing rules the crate's routes need are put back
             /// too, and stay where the change then fails.

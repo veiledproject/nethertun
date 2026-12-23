@@ -11,6 +11,7 @@ uses first. The code is the same on every system.
 | Write the packet loop | [Blocking](#reading-and-writing-packets), [async](#reading-in-an-async-program) |
 | Change the interface while it runs, or repair it | [Changing a running interface](#changing-a-running-interface) |
 | Stop the packet loop and close the interface | [Closing an interface](#closing-an-interface) |
+| End the program on Ctrl-C or a signal | [Ending the program](#ending-the-program) |
 | Handle errors and what a system lacks | [Errors](#errors), [What each platform supports](#what-each-platform-supports) |
 | Clean up after a crash | [A clean start after a crash](#a-clean-start-after-a-crash) |
 | Choose which route wins | [Routes](#routes) |
@@ -154,6 +155,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
   keep working, and it is the route again when the interface goes.
 - `Config::with_resolvers` sets the tunnel's DNS servers, on every
   system. **Preferred**, they answer every name before the system's own.
+- **To leave the system's default route as it is**, even if the program is
+  killed, take `Route::new("0.0.0.0/0".parse()?).beside_default()`, and the same
+  for `::/0`, in place of the preferred ones: several routes that together take
+  the same packets, but for two ranges no host of the internet has. See
+  [the reference](https://github.com/veiledproject/nethertun/blob/main/REFERENCE.md#leaving-the-systems-default-route-alone).
 - Routes more specific than a default route, such as the uplink's own
   network, still take their own way. Making sure nothing leaves outside
   the tunnel, such as with a firewall, is the program's.
@@ -326,7 +332,8 @@ an address, the MTU, the resolvers, the forwarding or the tag.
 
 - **To repair the interface**, apply the description it holds:
   `tun.apply(&tun.config())?` puts right an address, route, MTU or forwarding
-  that another program removed or changed. On Linux it also puts back the
+  that another program removed or changed, and gives DNS servers again that the
+  system lost. On Linux it also puts back the
   routing rules that Nethertun's routes need. An app's tunnel is the system's to
   keep, and is left as it is.
 - **The name stays**, and a TAP interface keeps its mode. A description that
@@ -385,6 +392,50 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
   itself stays the provider's, with its settings cleared.
 
 Run `cargo run --example change`, which ends its reader this way.
+
+## Ending the program
+
+A program that returns from `main` drops its interfaces, and the machine's
+network is as before. `std::process::exit` drops nothing, and neither does a
+signal such as Ctrl-C. `Tag::undo` takes back everything the program set up with
+the tag, in one call and from any thread:
+
+```rust,no_run
+use nethertun::{Config, Tag, Tun};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let tag = Tag::new(201)?;
+    let config = Config::new("tun0").with_tag(tag).with_address("10.7.0.1/24".parse()?);
+    let tun = Tun::create(&config)?;
+    std::thread::spawn(move || {
+        let mut packet = vec![0; 65_535];
+        while let Ok(n) = tun.read(&mut packet) {
+            println!("{n} bytes");
+        }
+    });
+    wait_for_the_signal();
+    // The interface goes, though the thread still reads from it.
+    let undone = tag.undo();
+    if let Err(e) = &undone {
+        eprintln!("{e}");
+    }
+    std::process::exit(undone.is_err().into());
+}
+
+fn wait_for_the_signal() {
+    // Such as with a crate for signals.
+}
+```
+
+- **It covers** interfaces, routes, addresses, DNS servers, routing rules and
+  forwarding, through any interface. What has no tag, or another, stays.
+- **Call it from a thread**, never in the signal handler itself: it takes locks.
+- **The tag has ended** for this process. A later call with it fails with
+  `Stopped`. To take one interface away and make another, use `close`.
+- **When it fails**, it has still undone all it could. Another call tries the
+  rest again, and so does the next run with the tag.
+
+Run `cargo run --example shut_down`.
 
 ## Errors
 
@@ -697,6 +748,10 @@ A TAP interface is one of two kinds:
 
 **You need not choose.** `TapMode::Auto`, the default, takes the native one where
 there is one, and emulates it elsewhere. `Tap::mode` says which you got.
+
+**If other machines are on the interface's network**, ask
+`Tap::answers_only_for_itself`. It is false where Linux refused the settings that
+keep the machine's other addresses from them, as in an ordinary container.
 
 **If you need a bridge, or other EtherTypes**, ask for `TapMode::Native` with
 `Config::with_tap_mode`. It fails with `Unsupported` where the system has none,
@@ -1039,6 +1094,9 @@ Each list is bounded, and every entry is checked before the crate reads
 it, since what the system gives is treated as untrusted input. An entry that
 cannot be read makes the call fail, rather than go missing: show the error, and
 try again at the next change.
+
+`SystemResolvers::own` is true for the DNS servers this process set. A program
+that looks for the machine's own leaves those out.
 
 ## Coding agents
 
