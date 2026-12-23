@@ -31,7 +31,7 @@ busy tunnel on macOS takes a fifth of the time.
 ### Changed
 
 - `apply` gives an interface its DNS servers again where the system lost them.
-  Those another program put in their place stay.
+  Those another program put in their place stay, as does `/etc/resolv.conf`.
 - On macOS, four packets of a TUN interface wait to be read, where it was one,
   and neither a read nor a write copies the packet.
 

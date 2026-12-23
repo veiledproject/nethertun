@@ -369,6 +369,9 @@ pub(crate) fn cleanup(tag: u8) -> io::Result<()> {
     let mut helpers: Vec<String> = Vec::new();
     for line in ledger::read(tag)? {
         let result = match line.split_whitespace().collect::<Vec<_>>().as_slice() {
+            // One in use, which this process made with the tag and gave
+            // another since. Its line stays, for a run after this one.
+            ["feth", system, ours, _] if feth::holds(system, ours) => continue,
             ["feth", system, ours, mark] => match feth::parse_mac(mark) {
                 Some(mark) => feth::destroy_left(system, ours, mark),
                 None => Ok(()),
@@ -439,6 +442,15 @@ pub(crate) fn cleanup(tag: u8) -> io::Result<()> {
                 (Ok(g), Ok(index)) => still(index, name).and_then(|stays| {
                     if !stays {
                         return Ok(());
+                    }
+                    // Another route of this process's needs it still: it is
+                    // that route's now, and so is the line.
+                    if let Some(to) = crate::prefer::needs_host_of(index, g) {
+                        return if to == UNTAGGED {
+                            Ok(())
+                        } else {
+                            ledger::add(to, &helper_line(g, index))
+                        };
                     }
                     delete(
                         Prefix::host(g),

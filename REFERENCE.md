@@ -53,8 +53,9 @@ description the interface holds, `tun.apply(&tun.config())`, it does that alone.
 - **Routing rules on Linux** that the routes of the process need. They stay
   where the call then fails.
 - **DNS servers** that are gone from the system are given again. Those another
-  program changed or put in their place stay, as do those the program removed
-  itself with `resolver::remove`.
+  program changed or put in their place stay as they are. So does
+  `/etc/resolv.conf` on Linux, and what the program itself took back with
+  `resolver::remove` stays away.
 - **An app's tunnel** is not repaired: the system or the provider holds its
   settings, and is given them again only where they change.
 
@@ -120,6 +121,8 @@ routes, addresses, DNS servers, routing rules and forwarding.
   `undo` fails with `TimedOut`.
 - **What the system refuses.** Every other step is still taken, and the first
   failure is returned. Another call tries again what is left.
+- **Forwarding** of the system goes back to what it was before the tag changed
+  it, even where the program asked for the same with another tag since.
 - **What stays** is what the process set up without a tag or with another one,
   and what an earlier run left where this process never used the tag.
 - **On Linux**, a thread in another network namespace than the one the process
@@ -404,7 +407,9 @@ reads those for some domains alone on Linux, macOS and Windows.
 - **A link asked for every name and for some domains** is there twice.
 - **The program's own** are marked in `SystemResolvers::own`: those this process
   set, in a description or with `resolver::set`. Those of another process are
-  not marked, even with the same tag. On Android and iOS they are the tunnel's.
+  not marked, even with the same tag. On macOS, on iOS and in
+  `/etc/resolv.conf` the system does not say whose a server is: an entry with
+  the same servers and domains as the program's counts as its own.
 
 It also fails for a source past these bounds:
 

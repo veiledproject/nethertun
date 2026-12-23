@@ -478,6 +478,44 @@ pub(crate) fn routes_beside_the_default_route_leave_it_in_place() {
     }
 }
 
+/// An interface made with one tag and given another is the other's: undoing
+/// the first leaves it, its routes and resolvers, and its device.
+pub(crate) fn undoing_a_tag_leaves_an_interface_given_another() {
+    if !may_change() {
+        return;
+    }
+    let mut modes = vec![TapMode::Emulated];
+    if supported(Capability::CreateNativeTap) {
+        modes.push(TapMode::Native);
+    }
+    for (first, mode) in (168..).zip(modes) {
+        let (old, new) = (Tag::new(first).unwrap(), Tag::new(170).unwrap());
+        let mut described = config("nt-s76")
+            .with_tap_mode(mode)
+            .with_address(prefix(76, 5))
+            .with_route(Route::new("10.176.0.0/16".parse().unwrap()))
+            .with_tag(old);
+        if supported(Capability::SetDomainResolvers) {
+            described = described
+                .with_resolvers(Resolvers::new([ip(at(76, 53))]).with_domain("s76.example"));
+        }
+        let tap = Tap::create(&described).unwrap();
+        let moved = described.with_tag(new);
+        tap.apply(&moved).unwrap();
+        old.undo().unwrap();
+        assert!(holds(tap.index(), "10.176.0.0/16"), "{mode:?}");
+        // Nothing is missing: the change finds nothing to do, and the device
+        // still works.
+        tap.apply(&moved).unwrap();
+        assert!(
+            !tap.readable(Duration::ZERO)
+                .is_err_and(|e| e.kind() == ErrorKind::Stopped)
+        );
+        assert!(tap.mac().is_ok());
+        tap.close().unwrap();
+    }
+}
+
 /// Returns a socket of the version of `to`, whose datagrams no router passes
 /// on.
 fn socket_like(to: &str) -> UdpSocket {
@@ -966,15 +1004,6 @@ pub(crate) fn a_tap_interface_carries_frames_in_every_mode() {
     }
 }
 
-/// Gives the running TAP interface `tap` of the scenario's network `n` the
-/// description `changed`, a new MAC, while a reader waits on its device,
-/// and checks that the reader gets the answer from the new MAC to `peer`'s
-/// request. The reader waits through the longest restart a system may
-/// take, and the answer to a request written once the restart is over
-/// comes within the usual wait. The public API cannot tell that the
-/// reader's wait has begun when the restart does, so this checks delivery
-/// after the restart; the crate's own test of the Windows adapter makes
-/// sure of a read that waits through one.
 /// Asks behind a TAP interface of each kind for an address the machine has
 /// on another, and compares the system's silence with what the interface says.
 pub(crate) fn a_tap_says_whether_it_answers_only_for_itself() {
@@ -1031,6 +1060,15 @@ pub(crate) fn a_tap_says_whether_it_answers_only_for_itself() {
     }
 }
 
+/// Gives the running TAP interface `tap` of the scenario's network `n` the
+/// description `changed`, a new MAC, while a reader waits on its device,
+/// and checks that the reader gets the answer from the new MAC to `peer`'s
+/// request. The reader waits through the longest restart a system may
+/// take, and the answer to a request written once the restart is over
+/// comes within the usual wait. The public API cannot tell that the
+/// reader's wait has begun when the restart does, so this checks delivery
+/// after the restart; the crate's own test of the Windows adapter makes
+/// sure of a read that waits through one.
 fn a_new_mac_reaches_a_waiting_read(tap: &Tap, changed: &Config, n: u8, peer: [u8; 6]) {
     let new_mac = changed.mac().unwrap();
     let mode = tap.mode();
@@ -4168,6 +4206,10 @@ pub(crate) const ALL: &[(&str, fn())] = &[
     (
         "a_tap_says_whether_it_answers_only_for_itself",
         a_tap_says_whether_it_answers_only_for_itself,
+    ),
+    (
+        "undoing_a_tag_leaves_an_interface_given_another",
+        undoing_a_tag_leaves_an_interface_given_another,
     ),
     (
         "a_tunnel_carries_a_load_both_ways",

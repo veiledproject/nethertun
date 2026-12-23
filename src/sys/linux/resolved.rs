@@ -236,6 +236,14 @@ fn item_ok(item: &str) -> bool {
 }
 
 impl Before {
+    /// Returns whether a link that holds this, and that the crate gave `set`,
+    /// lost it, with nothing of another program's in its place: it has no
+    /// server, and no domain but the crate's.
+    fn is_emptied(&self, set: Option<&Before>) -> bool {
+        self.servers.is_empty()
+            && (self.domains.is_empty() || set.is_some_and(|s| s.domains == self.domains))
+    }
+
     /// Returns what a link holds once the crate gave it `r`.
     fn of(r: &Resolvers) -> Before {
         Before {
@@ -770,8 +778,7 @@ pub(crate) fn check_resolver_move(index: u32, given: &crate::order::Given) -> io
             Ok(_) => {}
         }
         let now = Before::read(i)?;
-        // A link whose servers are gone holds no lease to write over.
-        if !now.servers.is_empty() && h.set.as_ref() != Some(&now) {
+        if !now.is_emptied(h.set.as_ref()) && h.set.as_ref() != Some(&now) {
             return Err(io::Error::new(
                 io::ErrorKind::ResourceBusy,
                 format!(
@@ -783,18 +790,17 @@ pub(crate) fn check_resolver_move(index: u32, given: &crate::order::Given) -> io
     Ok(())
 }
 
-/// Returns whether the link `index`, whose resolvers the crate set, holds no
-/// server any more, as after `resolvectl revert`. A systemd-resolved that is
+/// Returns whether the link `index`, whose resolvers the crate set, holds
+/// nothing any more, as after `resolvectl revert`. A systemd-resolved that is
 /// stopped is not started to ask it.
 pub(crate) fn emptied(index: u32) -> io::Result<bool> {
     let held = HELD
         .lock()
         .map_err(|_| io::Error::other("the resolvers were poisoned"))?;
-    if !held.contains_key(&index) || !runs() {
+    let Some(h) = held.get(&index).filter(|_| runs()) else {
         return Ok(false);
-    }
-    let said = resolvectl(&["dns".to_string(), index.to_string()])?;
-    Ok(listed(index, &said)?.is_empty())
+    };
+    Ok(Before::read(index)?.is_emptied(h.set.as_ref()))
 }
 
 /// Sets the resolvers of the link `index`, named `name`, or with `None`

@@ -336,3 +336,9 @@ fn every_capability_has_a_test() {
         .collect();
     assert_eq!(CAPABILITY_TESTS, expected);
 }
+
+#[test]
+#[ignore = "changes the machine"]
+fn undoing_a_tag_leaves_an_interface_given_another() {
+    scenarios::undoing_a_tag_leaves_an_interface_given_another();
+}

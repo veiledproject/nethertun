@@ -169,6 +169,16 @@ pub(crate) fn peer_of(system: &str) -> Option<String> {
         .map(|(_, o)| o.clone())
 }
 
+/// Returns whether this process holds the pair whose sides are `system` and
+/// `ours`.
+pub(crate) fn holds(system: &str, ours: &str) -> bool {
+    PAIRS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .any(|(s, o)| s == system && o == ours)
+}
+
 /// A `feth` interface this module created, destroyed when it drops.
 #[derive(Debug)]
 struct Made {

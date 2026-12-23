@@ -19,7 +19,8 @@ macro_rules! interface_handle {
             /// difference: an address, route, MTU, MAC, forwarding or setting of
             /// local names of `config` that the system holds no longer is given
             /// again, and so are DNS servers the system lost. Those another
-            /// program put in their place stay. To put the interface right
+            /// program put in their place stay, and so does `/etc/resolv.conf`
+            /// on Linux. To put the interface right
             /// alone, apply the description it holds. The tunnel of an app is
             /// the system's to keep, and is left as the system has it.
             ///

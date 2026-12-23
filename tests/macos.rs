@@ -532,6 +532,39 @@ fn resolvers_set_again_with_another_tag_leave_no_entry_behind() {
     assert!(!after.contains("nethertun-20"), "{after}");
 }
 
+/// Two tags' routes through one gateway on the link share the host route to
+/// it, which the first added: undoing the first leaves it to the second.
+#[test]
+#[ignore = "needs root: run it in a virtual machine kept for it"]
+fn a_gateway_another_tag_needs_stays_when_the_first_is_undone() {
+    if !as_root() {
+        return;
+    }
+    let (first, second) = (Tag::new(171).unwrap(), Tag::new(172).unwrap());
+    let tun =
+        Tun::create(&Config::new("utun").with_address("10.86.10.5/24".parse().unwrap())).unwrap();
+    let through = |to: &str| {
+        Route::new(to.parse().unwrap())
+            .with_gateway("172.31.253.1".parse().unwrap())
+            .with_onlink()
+    };
+    let says_routes = || says("/usr/sbin/netstat", &["-rn", "-f", "inet"]);
+    let host = || {
+        says_routes()
+            .lines()
+            .any(|l| l.split_whitespace().next() == Some("172.31.253.1"))
+    };
+    route::add(tun.index(), &through("10.187.0.0/16"), Some(first)).unwrap();
+    route::add(tun.index(), &through("10.188.0.0/16"), Some(second)).unwrap();
+    first.undo().unwrap();
+    assert!(host(), "{}", says_routes());
+    let got = says("/sbin/route", &["-n", "get", "10.188.1.1"]);
+    assert!(got.contains(&tun.name()), "{got}");
+    // It goes with the last that needs it.
+    second.undo().unwrap();
+    assert!(!host(), "{}", says_routes());
+}
+
 #[test]
 #[ignore = "needs root: run it in a virtual machine kept for it"]
 fn resolvers_the_system_lost_come_back_with_the_description() {

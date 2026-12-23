@@ -1096,7 +1096,8 @@ cannot be read makes the call fail, rather than go missing: show the error, and
 try again at the next change.
 
 `SystemResolvers::own` is true for the DNS servers this process set. A program
-that looks for the machine's own leaves those out.
+that looks for the machine's own leaves those out. Where the machine asks the
+same servers itself, macOS and iOS do not tell the two apart.
 
 ## Coding agents
 

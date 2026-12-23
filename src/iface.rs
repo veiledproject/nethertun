@@ -1110,6 +1110,9 @@ impl Interface {
         }
         let current = self.config();
         self.check_change(&current, config)?;
+        // The change is a call with the tag it has, too: an undoing of that tag
+        // would otherwise miss an interface that a failed change gives it back.
+        let _held = crate::undo::Pass::begin(current.tag)?;
         // What an earlier run left under a tag this interface takes goes
         // first, as when an interface is made with it.
         let _pass = if config.tag == current.tag {

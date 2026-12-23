@@ -1319,6 +1319,13 @@ fn resolvers_the_system_lost_come_back_with_the_description() {
     resolvectl(&["dns", "nt-lost0", "10.96.0.9"]);
     tun.apply(&config).unwrap();
     assert!(held("10.96.0.9") && !held("10.96.0.53"));
+    // So do domains it gave a link it left without servers.
+    resolvectl(&["dns", "nt-lost0", ""]);
+    resolvectl(&["domain", "nt-lost0", "other.example"]);
+    tun.apply(&config).unwrap();
+    assert!(!held("10.96.0.53"));
+    assert!(resolvectl(&["domain", "nt-lost0"]).contains("other.example"));
+    resolvectl(&["domain", "nt-lost0", "~lost.example"]);
     // Those the program removed itself stay away.
     resolvectl(&["dns", "nt-lost0", "10.96.0.53"]);
     nethertun::resolver::remove(tun.index(), None).unwrap();

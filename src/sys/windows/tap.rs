@@ -621,6 +621,18 @@ fn open_device_settled(id: &str) -> io::Result<(OvFile, u64, String, [u8; 6])> {
     }
 }
 
+/// The GUIDs of the adapters this process holds.
+static HELD: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+fn held() -> MutexGuard<'static, Vec<String>> {
+    HELD.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Returns whether this process holds the adapter whose GUID is `id`.
+pub(crate) fn holds(id: &str) -> bool {
+    held().iter().any(|h| h.eq_ignore_ascii_case(id))
+}
+
 impl Tap {
     /// Makes an adapter of its own, marked for `tag`, names it `name`
     /// and sets it connected. The crate changes only what it made.
@@ -658,6 +670,7 @@ impl Tap {
     }
 
     fn of(id: String, (io, luid, alias, mac): (OvFile, u64, String, [u8; 6])) -> Tap {
+        held().push(id.clone());
         Tap {
             state: Mutex::new(State {
                 slot: Slot::Open(Arc::new(io)),
@@ -1302,6 +1315,7 @@ fn control(handle: Handle, code: u32, input: &[u8], output: &mut [u8]) -> io::Re
 impl Drop for Tap {
     fn drop(&mut self) {
         let _ = self.end();
+        held().retain(|id| *id != self.id);
     }
 }
 
@@ -1361,6 +1375,7 @@ impl Tap {
             drop(io);
         }
         super::setup::remove(&self.id)?;
+        held().retain(|id| *id != self.id);
         self.removed.store(true, Ordering::Release);
         Ok(())
     }

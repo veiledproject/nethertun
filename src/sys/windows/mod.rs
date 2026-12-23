@@ -654,8 +654,13 @@ pub(crate) fn tag_lock(tag: u8) -> io::Result<Option<std::fs::File>> {
 pub(crate) fn cleanup(tag: u8) -> io::Result<()> {
     // Whether or not the driver is still in the store: an adapter a run
     // made outlives the package's removal.
-    setup::remove_tagged(tag)?;
-    nrpt::remove_tagged(tag)?;
+    let mut failed = setup::remove_tagged(tag).err();
+    if let Err(e) = nrpt::remove_tagged(tag) {
+        failed.get_or_insert(e);
+    }
+    // A route this process could not remove, whose record would be let go of
+    // as one's to leave: with it standing, the record is the next run's.
+    let standing = !crate::prefer::with_tag(tag).is_empty();
     // What the ledger names, through the interfaces still there. Each
     // line stays in the ledger until what it names is taken back, so that
     // a run killed part way, or a line whose undoing fails, leaves the
@@ -666,8 +671,10 @@ pub(crate) fn cleanup(tag: u8) -> io::Result<()> {
     // long ledger keeps no other process waiting past its time.
     // Where another process holds the settling past its time, the pass
     // ends there, and the lines left stay for a later run.
-    let mut failed = None;
     for line in ledger::read(tag)? {
+        if standing && !line.starts_with("forwarding ") && ledger::parse_address(&line).is_none() {
+            continue;
+        }
         let settled = match settling() {
             Ok(s) => s,
             Err(e) => {

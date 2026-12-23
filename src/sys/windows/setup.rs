@@ -756,7 +756,9 @@ pub(crate) fn remove(id: &str) -> io::Result<()> {
 /// Removes the adapters a run with `tag` made and left.
 pub(crate) fn remove_tagged(tag: u8) -> io::Result<()> {
     let name = name_of(Some(tag));
-    remove_where(|_, mark| !mark.is_empty() && mark == name)
+    // One in use, which this process made with the tag and gave another since,
+    // stays.
+    remove_where(|id, mark| !mark.is_empty() && mark == name && !super::tap::holds(id))
 }
 
 /// Installs the driver package whose `.inf` is at `inf`.

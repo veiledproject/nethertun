@@ -60,7 +60,9 @@ pub struct SystemResolvers {
     /// Whether this process set them, through [`set`] or the description of
     /// an interface: a program that looks for the system's own servers passes
     /// over its own. Another process's are the system's to this one, even with
-    /// the same tag.
+    /// the same tag. macOS, iOS and Linux's `/etc/resolv.conf` do not say
+    /// whose a server is: there, those with the same servers and domains as
+    /// the program's count as its own.
     pub own: bool,
 }
 

@@ -1195,7 +1195,7 @@ impl Tag {
     /// - **Routes, addresses and DNS servers** the program added with the tag go,
     ///   through any interface, and what they took the place of comes back.
     /// - **Routing rules** added with the tag go, and **forwarding** set with it
-    ///   is as it was before.
+    ///   is as it was before, even where another tag asked for the same since.
     ///
     /// What the program set up without a tag, or with another, stays: call this
     /// for each tag it uses.
@@ -1224,7 +1224,8 @@ impl Tag {
     ///   after it closed, or a call with the tag is still in progress on another
     ///   thread after 30 s;
     /// - with [`ErrorKind::Refused`] on Linux from a thread in another network
-    ///   namespace than the one the process changes.
+    ///   namespace than the one the process changes, and anywhere from a
+    ///   destructor that runs as its thread ends.
     ///
     /// A tag the process never used has nothing to undo, which is no failure:
     /// what an earlier run left is for [`Tag::clean_up`].

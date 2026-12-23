@@ -389,6 +389,7 @@ well.
 | `handover.rs` | Handing a device to another process, and the relay |
 | `setup.rs`, `tunnel.rs` | What a program gives the crate for its system, and a phone's tunnel |
 | `error.rs` | The errors, the same on every system |
+| `undo.rs` | Undoing everything set up with a tag, and the calls in progress with each |
 | `state.rs` | The process's one record of its interfaces, routes, resolvers and addresses |
 | `prefer.rs`, `order.rs` | The order of routes to one destination, and of resolvers for the same names |
 | `reserve.rs` | Routes in reserve in a phone's tunnel |

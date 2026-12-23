@@ -55,7 +55,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 **Leave the system clean**
 
 - Every description read back, and undone if it fails part way
-- Everything a run set up, undone by one call, `Tag::undo`, before it ends
+- Everything set up with a `Tag`, undone by one call before the program ends
 - What a crashed run left, removed by the next run with the same `Tag`, or by
   `Tag::clean_up`
 - Packets handled in a process without the system's rights

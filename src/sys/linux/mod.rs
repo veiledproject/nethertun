@@ -621,11 +621,12 @@ fn changes() -> io::Result<Netlink> {
 #[cfg(target_os = "linux")]
 pub(crate) fn cleanup(tag: u8) -> io::Result<()> {
     let mut netlink = changes()?;
-    netlink.remove_tagged(tag)?;
-    {
-        // A setting a process killed while it removed an address left on.
-        let _turn = netlink::promotion_turn()?;
-        netlink::promotion::recover()?;
+    // Each step is taken whichever fails, and the first failure returned.
+    let mut failed = netlink.remove_tagged(tag).err();
+    // A setting a process killed while it removed an address left on.
+    let recovered = netlink::promotion_turn().and_then(|_turn| netlink::promotion::recover());
+    if let Err(e) = recovered {
+        failed.get_or_insert(e);
     }
     // Addresses and forwarding on interfaces that stayed. A line
     // leaves the ledger once what it
@@ -636,7 +637,6 @@ pub(crate) fn cleanup(tag: u8) -> io::Result<()> {
             crate::sys::ledger::remove_where(tag, |_| true)?;
         }
         let names = netlink.names()?;
-        let mut failed = None;
         for line in crate::sys::ledger::read(tag)? {
             match undo(&mut netlink, &names, tag, &line) {
                 // An interface that has gone took what it had with it.
@@ -653,12 +653,11 @@ pub(crate) fn cleanup(tag: u8) -> io::Result<()> {
         }
         // The list names each writer. An old ledger line names only
         // an interface, whose current set may be under another tag.
-        resolvconf::recover(tag)?;
-        if let Some(e) = failed {
-            return Err(e);
+        if let Err(e) = resolvconf::recover(tag) {
+            failed.get_or_insert(e);
         }
     }
-    Ok(())
+    failed.map_or(Ok(()), Err)
 }
 
 /// An app's tunnel on Android is its own, and goes with the app: nothing
