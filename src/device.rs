@@ -142,6 +142,16 @@ pub struct Device {
     /// Whether the other end of a relay closed: the system says so once,
     /// and every later read and write fails with [`ErrorKind::Gone`].
     ended: std::sync::atomic::AtomicBool,
+    /// Whether the program closed the interface: every later read and write
+    /// fails with [`ErrorKind::Stopped`].
+    closed: std::sync::atomic::AtomicBool,
+    /// Whether the program took the system's own descriptor, to wait on.
+    borrowed: std::sync::atomic::AtomicBool,
+}
+
+/// The error of a call on an interface the program closed.
+pub(crate) fn stopped() -> Error {
+    Error::new(ErrorKind::Stopped, "the interface is closed")
 }
 
 impl Device {
@@ -164,6 +174,8 @@ impl Device {
             id: crate::notify::id(),
             frames: Mutex::new(None),
             ended: std::sync::atomic::AtomicBool::new(false),
+            closed: std::sync::atomic::AtomicBool::new(false),
+            borrowed: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -195,6 +207,8 @@ impl Device {
             id: crate::notify::id(),
             frames: Mutex::new(None),
             ended: std::sync::atomic::AtomicBool::new(false),
+            closed: std::sync::atomic::AtomicBool::new(false),
+            borrowed: std::sync::atomic::AtomicBool::new(false),
         }
         .take_reads()
     }
@@ -231,6 +245,33 @@ impl Device {
     pub(crate) fn with_advertised(mut self, advertised: Arc<Advertised>) -> Device {
         self.advertised = Some(advertised);
         self
+    }
+
+    /// Has every read, write and wait of the device end, those in progress
+    /// included, before the interface goes.
+    pub(crate) fn closing(&self) {
+        self.closed.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.wake();
+        crate::notify::forget(self.id);
+    }
+
+    /// Returns whether the program closed the interface.
+    fn is_closed(&self) -> bool {
+        self.closed.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Lets go of the system's device, once [`Device::closing`] has ended
+    /// what the program did with it.
+    pub(crate) fn close(&self) -> std::io::Result<()> {
+        self.inner
+            .close(self.borrowed.load(std::sync::atomic::Ordering::Acquire))
+    }
+
+    /// Returns `r`, which a call on the device gave, or
+    /// [`ErrorKind::Stopped`] where the program closed the interface
+    /// meanwhile: the device may have failed for it, or given nothing.
+    fn unless_closed<T>(&self, r: Result<T>) -> Result<T> {
+        if self.is_closed() { Err(stopped()) } else { r }
     }
 
     /// Returns where the IP packet of `data`, a packet or frame the system
@@ -353,6 +394,9 @@ impl Device {
     /// the packet first leaves `None`: the crate's own reads, which judge
     /// each packet before the program's read, keep to the program's time.
     fn take(&self, buf: &mut [u8]) -> Result<Option<usize>> {
+        if self.is_closed() {
+            return Err(stopped());
+        }
         // The descriptor of a device the crate reads for itself is
         // non-blocking, from `take_reads`.
         #[cfg(not(windows))]
@@ -546,6 +590,10 @@ impl Device {
     fn clear(&self) {
         if let Some(w) = &self.waker {
             w.clear();
+            // A closed device stays readable, so that every reader hears.
+            if self.is_closed() {
+                w.wake();
+            }
         }
     }
 
@@ -724,7 +772,11 @@ impl Device {
         if !self.readable(timeout)? {
             return Ok(None);
         }
-        self.take_now(buf)
+        if self.is_closed() {
+            return Err(stopped());
+        }
+        let taken = self.take_now(buf);
+        self.unless_closed(taken)
     }
 
     /// Reads a packet or frame for the program into `buf` without waiting,
@@ -835,6 +887,15 @@ impl Device {
         if buf.is_empty() {
             return Err(Error::new(ErrorKind::InvalidInput, "an empty buffer"));
         }
+        if self.is_closed() {
+            return Err(stopped());
+        }
+        let read = self.read_open(buf);
+        self.unless_closed(read)
+    }
+
+    /// Reads as [`Device::read`] does, from a device not closed yet.
+    fn read_open(&self, buf: &mut [u8]) -> Result<usize> {
         if let Some(emulator) = &self.emulator {
             return self.read_emulated(emulator, buf);
         }
@@ -910,6 +971,16 @@ impl Device {
             }
             _ => {}
         }
+        if self.is_closed() {
+            return Err(stopped());
+        }
+        let written = self.write_open(packet, relay);
+        self.unless_closed(written)
+    }
+
+    /// Writes `packet`, one of the device's kind, to a device not closed
+    /// yet.
+    fn write_open(&self, packet: &[u8], relay: bool) -> Result<()> {
         // A router advertisement or redirect goes no further where the
         // interface ignores it, or takes its routes alone, which the crate
         // then sets.
@@ -1026,7 +1097,16 @@ impl Device {
     /// Fails where the wait fails, and where the device fails while this
     /// reads a packet the crate handles itself.
     pub fn readable(&self, timeout: Duration) -> Result<bool> {
-        Ok(self.look(timeout)? == Look::Ready)
+        let looked = if self.is_closed() {
+            Ok(Look::Ready)
+        } else {
+            self.look(timeout)
+        };
+        // The read says that the interface is closed, at once.
+        if self.is_closed() {
+            return Ok(true);
+        }
+        Ok(looked? == Look::Ready)
     }
 
     /// Returns [`Poll::Ready`](std::task::Poll::Ready) where the next
@@ -1073,6 +1153,22 @@ impl Device {
     /// # }
     /// ```
     pub fn poll_readable(&self, cx: &mut std::task::Context<'_>) -> std::task::Poll<Result<()>> {
+        let polled = if self.is_closed() {
+            std::task::Poll::Pending
+        } else {
+            self.poll_open(cx)
+        };
+        // The read says that the interface is closed, at once.
+        if self.is_closed() {
+            // What was waited for since the interface closed is let go of.
+            crate::notify::forget(self.id);
+            return std::task::Poll::Ready(Ok(()));
+        }
+        polled
+    }
+
+    /// Looks as [`Device::poll_readable`] does, at a device not closed yet.
+    fn poll_open(&self, cx: &mut std::task::Context<'_>) -> std::task::Poll<Result<()>> {
         use std::task::Poll;
         match self.look(Duration::ZERO)? {
             Look::Ready => return Poll::Ready(Ok(())),
@@ -1150,6 +1246,9 @@ impl Device {
     ///
     /// Fails where the system refuses it.
     pub fn set_nonblocking(&self, nonblocking: bool) -> Result<()> {
+        if self.is_closed() {
+            return Err(stopped());
+        }
         self.nonblocking
             .store(nonblocking, std::sync::atomic::Ordering::Release);
         // The descriptor of a device the crate reads for the program stays
@@ -1186,6 +1285,8 @@ impl std::os::fd::AsFd for Device {
         if let Some(w) = &self.waker {
             return w.as_fd();
         }
+        self.borrowed
+            .store(true, std::sync::atomic::Ordering::Release);
         self.inner.as_fd()
     }
 }

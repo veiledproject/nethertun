@@ -396,4 +396,26 @@ mod tests {
         r.routes.lock().unwrap()[0].1 = false;
         assert_eq!(r.leave(&[]), []);
     }
+
+    #[test]
+    fn an_advertised_route_is_held_beside_the_described() {
+        let (r, changes, fail) = reserve();
+        let learned = Route::new("2001:db8:95::/48".parse().unwrap()).reserve();
+        r.advertised(&learned, true).unwrap();
+        r.advertised(&learned, true).unwrap();
+        assert_eq!(there(&r), [(learned, true)]);
+        // A change of the description leaves it.
+        r.set(&[route()]).unwrap();
+        r.set(&[]).unwrap();
+        assert_eq!(there(&r), [(learned, true)]);
+        fail.store(true, Ordering::Release);
+        r.advertised(&learned, false).unwrap_err();
+        assert_eq!(there(&r), [(learned, true)]);
+        r.advertised(&learned, false).unwrap();
+        assert_eq!(there(&r), []);
+        assert_eq!(
+            changes.lock().unwrap().last(),
+            Some(&(taken(&learned), false))
+        );
+    }
 }

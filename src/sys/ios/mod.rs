@@ -38,6 +38,7 @@ pub(crate) fn supported(capability: Capability) -> bool {
         | Capability::SetRoutes
         | Capability::RouteAllTraffic
         | Capability::UpdateWhileRunning
+        | Capability::CloseInterface
         | Capability::PreferRoutes
         | Capability::ReserveRoutes
         | Capability::PreferNetworks
@@ -241,6 +242,14 @@ impl Device {
         }
     }
 
+    /// Lets go of the tunnel, which the device never reads or writes again.
+    pub(crate) fn close(&self, borrowed: bool) -> io::Result<()> {
+        match self {
+            Device::Utun(u) => u.close(borrowed),
+            Device::Relay(_) => Ok(()),
+        }
+    }
+
     pub(crate) fn set_nonblocking(&self, nonblocking: bool) -> io::Result<()> {
         super::apple::set_nonblocking(self.as_fd().as_raw_fd(), nonblocking)
     }
@@ -291,6 +300,10 @@ impl Interface {
     pub(crate) fn close(&self) {
         self.0.close();
     }
+
+    /// Nothing is left to take back: [`Interface::close`] took it.
+    #[expect(clippy::unused_self, reason = "the same signature as macOS")]
+    pub(crate) fn let_go(&self) {}
 
     pub(crate) fn set_mtu(&self, mtu: u32) -> io::Result<()> {
         self.0.set_mtu(mtu)

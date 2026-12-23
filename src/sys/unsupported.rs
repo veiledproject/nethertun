@@ -149,6 +149,10 @@ impl Device {
         Err(unsupported("an interface"))
     }
 
+    pub(crate) fn close(&self, _: bool) -> io::Result<()> {
+        Err(unsupported("an interface"))
+    }
+
     pub(crate) fn set_nonblocking(&self, _: bool) -> io::Result<()> {
         Err(unsupported("an interface"))
     }
@@ -174,6 +178,8 @@ impl Interface {
     ) -> io::Result<Interface> {
         Err(unsupported("an interface"))
     }
+
+    pub(crate) fn let_go(&self) {}
 
     pub(crate) fn set_mtu(&self, _: u32) -> io::Result<()> {
         Err(unsupported("an interface"))

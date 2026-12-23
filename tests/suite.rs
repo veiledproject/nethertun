@@ -269,6 +269,7 @@ capability_tests! {
     capability_route_all_traffic
     capability_set_resolvers
     capability_update_while_running
+    capability_close_interface
     capability_protect_socket
     capability_bind_socket
     capability_watch_changes

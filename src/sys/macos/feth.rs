@@ -361,6 +361,12 @@ struct Received {
 #[derive(Debug)]
 pub(crate) struct Ethernet {
     bpf: Bpf,
+    pair: Mutex<Pair>,
+}
+
+/// The two interfaces of a pair.
+#[derive(Debug)]
+struct Pair {
     ours: Made,
     system: Made,
     /// The MAC this module gave its side, which tells the pair from
@@ -369,6 +375,8 @@ pub(crate) struct Ethernet {
     /// Whether a ledger's line names the pair, by which the next run
     /// destroys what this one could not.
     recorded: bool,
+    /// Whether the pair is gone: its names may be another pair's since.
+    gone: bool,
 }
 
 /// A BPF device bound to this module's side of a pair, which reads and
@@ -533,15 +541,59 @@ impl Ethernet {
         }
         Ok(Ethernet {
             bpf: Bpf::new(bpf, size),
-            ours,
-            system,
-            mark,
-            recorded,
+            pair: Mutex::new(Pair {
+                ours,
+                system,
+                mark,
+                recorded,
+                gone: false,
+            }),
         })
+    }
+
+    fn pair(&self) -> std::sync::MutexGuard<'_, Pair> {
+        self.pair
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// Returns the pair's line in a ledger, which [`destroy_left`] reads.
     pub(crate) fn line(&self) -> String {
+        self.pair().line()
+    }
+
+    /// Destroys the pair, as [`Pair::destroy`] does, and returns whether
+    /// both of it are gone.
+    pub(crate) fn destroy(&self) -> bool {
+        let mut pair = self.pair();
+        if !pair.gone && pair.destroy() {
+            pair.gone = true;
+            pair.forget();
+        }
+        pair.gone
+    }
+
+    /// Returns the name of the system's side.
+    pub(crate) fn name(&self) -> String {
+        self.pair().system.name.clone()
+    }
+
+    /// Returns the BPF device of the pair.
+    pub(crate) fn bpf(&self) -> &Bpf {
+        &self.bpf
+    }
+}
+
+impl Pair {
+    /// Takes the pair from those this process holds.
+    fn forget(&self) {
+        if let Ok(mut pairs) = PAIRS.lock() {
+            pairs.retain(|(_, o)| *o != self.ours.name);
+        }
+    }
+
+    /// Returns the pair's line in a ledger, which [`destroy_left`] reads.
+    fn line(&self) -> String {
         format!(
             "feth {} {} {}",
             self.system.name,
@@ -560,7 +612,7 @@ impl Ethernet {
     /// line names the pair, so that the next run with the line still knows
     /// it. Without a line it goes all the same, as nothing would find it
     /// later. A later call asks again of what the system could not say.
-    pub(crate) fn destroy(&mut self) -> bool {
+    fn destroy(&mut self) -> bool {
         // What happens to the two interfaces is decided here, never by
         // their names alone when they drop.
         self.ours.keep();
@@ -586,7 +638,7 @@ impl Ethernet {
         self.ours.destroy()
     }
 
-    /// Does what [`Ethernet::destroy`] does where the system cannot say
+    /// Does what [`Pair::destroy`] does where the system cannot say
     /// whether the pair is still this module's: a pair a ledger's line
     /// names waits for the next run, which checks it; one no line names
     /// goes by its names, the system's side first, as nothing would find
@@ -597,16 +649,6 @@ impl Ethernet {
         }
         let system = self.system.destroy();
         self.ours.destroy() && system
-    }
-
-    /// Returns the name of the system's side.
-    pub(crate) fn name(&self) -> &str {
-        &self.system.name
-    }
-
-    /// Returns the BPF device of the pair.
-    pub(crate) fn bpf(&self) -> &Bpf {
-        &self.bpf
     }
 }
 
@@ -719,9 +761,8 @@ impl Drop for Ethernet {
     fn drop(&mut self) {
         // In the order the next run with a ledger line needs, where the
         // pair was not destroyed already.
-        self.destroy();
-        if let Ok(mut pairs) = PAIRS.lock() {
-            pairs.retain(|(s, _)| *s != self.system.name);
+        if !self.destroy() {
+            self.pair().forget();
         }
     }
 }
@@ -883,12 +924,12 @@ mod tests {
         // A pair whose system's side went, as after a run that stopped
         // between the two destroys: the marked side still tells it.
         let mut line = String::new();
-        let mut e = Ethernet::create(|l| {
+        let e = Ethernet::create(|l| {
             line = l.to_string();
             Ok(true)
         })
         .unwrap();
-        let (system, ours) = (e.system.name.clone(), e.ours.name.clone());
+        let (system, ours) = (e.name(), e.pair().ours.name.clone());
         run(IFCONFIG, &[&system, "destroy"]).unwrap();
         left(&line).unwrap();
         assert!(gone(&ours) && gone(&system));
@@ -901,7 +942,7 @@ mod tests {
             Ok(true)
         })
         .unwrap();
-        let (system, ours) = (e.system.name.clone(), e.ours.name.clone());
+        let (system, ours) = (e.name(), e.pair().ours.name.clone());
         // The pair is peered by the time its line is written.
         assert_eq!(
             peer_of_kernel(&ours).unwrap().as_deref(),

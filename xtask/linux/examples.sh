@@ -2,9 +2,10 @@
 # Runs the examples in the container of `cargo xtask linux`, as root: the
 # echo example answers a ping through its interface, the handover example
 # hands its device from the helper to an engine running as `nobody`, the
-# async example ends once its task has read a packet, the uplink example
-# holds its route until its input ends and then takes it back, and each
-# other long-running example must still be running after three seconds.
+# async example ends once its task has read a packet, the change example
+# ends once it has closed its interface, the uplink example holds its
+# route until its input ends and then takes it back, and each other
+# long-running example must still be running after three seconds.
 set -eu
 cargo build --examples --locked
 bin="$CARGO_TARGET_DIR/debug/examples"
@@ -28,6 +29,7 @@ runs() {
 
 "$bin/capabilities"
 timeout 10 "$bin/async_task" >/dev/null
+timeout 10 "$bin/change" >/dev/null
 
 "$bin/echo" >/dev/null &
 echo=$!
@@ -59,7 +61,7 @@ if [ "$(defaults)" != "$routes" ]; then
     exit 1
 fi
 
-for example in tap split_tunnel failover follow_uplink change router; do
+for example in tap split_tunnel failover follow_uplink router; do
     runs "$example"
 done
 

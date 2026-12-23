@@ -41,12 +41,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 - TUN for IP packets, TAP for Ethernet frames
 - Addresses, MTU, routes and DNS servers in one `Config`
-- Changes to a running interface with `apply`
+- Changes to a running interface with `apply`, and `close` from any thread
 
 **Direct the traffic**
 
 - Split tunnels and full tunnels
-- Routes before the system's own, or in reserve behind them
+- Routes before the system's own, or in reserve behind them, the
+  interface's own networks included
 - Connections kept outside the tunnel with `Tun::protect`
 - DNS for every name, or for chosen domains where the system allows it
 
@@ -130,6 +131,7 @@ at run time, as in `supported(Capability::SetResolvers)`.
 | Route all traffic through it, for a full tunnel | `RouteAllTraffic` | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Set its DNS servers | `SetResolvers` | ✅³ | ✅ | ✅ | ✅ | ✅ |
 | Update its addresses, routes and DNS servers while it runs | `UpdateWhileRunning` | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Close an interface while other threads use it | `CloseInterface` | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Keep a connection outside the tunnel | `ProtectSocket` | ✅⁴ | ✅⁵ | ✅⁴ | ✅ | ✅ |
 | Bind a socket to an interface | `BindSocket` | ✅⁶ | ✅ | ✅ | ✅⁷ | ✅⁸ |
 | Watch interfaces, addresses and routes for changes | `WatchChanges` | ✅ | ✅ | ✅ | ✅ | ✅ |
@@ -303,7 +305,7 @@ or change its routes.
 | [`full_tunnel`](examples/full_tunnel.rs) | The default routes and every name through a tunnel for three seconds, its own connection on the uplink |
 | [`split_tunnel`](examples/split_tunnel.rs) | Some networks and one domain's names through a tunnel |
 | [`failover`](examples/failover.rs) | A preferred route through one tunnel and a route in reserve through another |
-| [`change`](examples/change.rs) | A running interface changed while another thread reads it, and an error by its kind |
+| [`change`](examples/change.rs) | A running interface changed and closed while another thread reads it, and an error by its kind |
 | [`uplink_route`](examples/uplink_route.rs) | A route, a bound socket and resolvers through the machine's uplink |
 | [`router`](examples/router.rs) | Forwarding, and the routes alone of router advertisements |
 | [`follow_uplink`](examples/follow_uplink.rs) | The default routes, read again whenever they change |

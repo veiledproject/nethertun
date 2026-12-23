@@ -244,7 +244,9 @@ pub(crate) struct Utun {
     file: File,
     /// The provider's tunnel, which no other device takes while this one
     /// lives.
-    _claim: Option<Claim>,
+    claim: std::sync::Mutex<Option<Claim>>,
+    /// Whether the utun is a provider's, not one the crate made.
+    lent: bool,
 }
 
 /// The providers whose tunnel is a device now, by the provider's address.
@@ -304,7 +306,11 @@ impl Drop for Claim {
 impl Utun {
     /// Returns the device of a utun the crate made.
     pub(crate) fn owned(file: File) -> Utun {
-        Utun { file, _claim: None }
+        Utun {
+            file,
+            claim: std::sync::Mutex::new(None),
+            lent: false,
+        }
     }
 
     /// Returns the device of a packet tunnel provider's utun, from a
@@ -313,7 +319,8 @@ impl Utun {
     pub(crate) fn lent(fd: OwnedFd, claim: Claim) -> Utun {
         Utun {
             file: File::from(fd),
-            _claim: Some(claim),
+            claim: std::sync::Mutex::new(Some(claim)),
+            lent: true,
         }
     }
 
@@ -367,6 +374,39 @@ impl Utun {
 
     pub(crate) fn as_fd(&self) -> BorrowedFd<'_> {
         self.file.as_fd()
+    }
+
+    /// Lets go of the utun while the device still lives: one the crate made
+    /// goes, and a provider's may be taken as an interface again. Each read
+    /// that waits on one the crate made ends; the crate never waits in a
+    /// read of a provider's, whose socket the provider shares.
+    ///
+    /// `borrowed` says whether the program took the descriptor: its runtime
+    /// is then given a moment to hear that the utun ended, since closing a
+    /// descriptor takes the event back from a `kqueue`.
+    pub(crate) fn close(&self, borrowed: bool) -> io::Result<()> {
+        unsafe extern "C" {
+            fn shutdown(socket: c_int, how: c_int) -> c_int;
+        }
+        const SHUT_RD: c_int = 0;
+        /// How long a runtime has to hear of the end.
+        const HEARD: Duration = Duration::from_millis(50);
+        if !self.lent {
+            // SAFETY: `shutdown` takes the descriptor and an integer, and
+            // touches no memory of ours.
+            unsafe { shutdown(self.file.as_raw_fd(), SHUT_RD) };
+            if borrowed {
+                std::thread::sleep(HEARD);
+            }
+        }
+        crate::sys::wait::replace(self.file.as_raw_fd())?;
+        drop(
+            self.claim
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take(),
+        );
+        Ok(())
     }
 }
 

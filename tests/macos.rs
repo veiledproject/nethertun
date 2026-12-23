@@ -1766,7 +1766,19 @@ fn a_route_through_a_gateway_cannot_stand_in_for_a_direct_one() {
     route::remove(tun.index(), &plain, None).unwrap();
     let via = plain.with_gateway("100.97.1.1".parse().unwrap()).reserve();
     route::add(tun.index(), &via, None).unwrap();
-    let err = tun.apply(&config).unwrap_err();
-    assert_eq!(err.kind(), ErrorKind::Mismatch, "{err}");
+    // macOS holds one route of the interface's own to a destination: the
+    // change fails rather than take that one for the direct one.
+    tun.apply(&config).unwrap_err();
+    let direct = || {
+        route::list().unwrap().iter().any(|r| {
+            r.index == tun.index()
+                && r.route.destination() == plain.destination()
+                && r.route.gateway().is_none()
+        })
+    };
+    assert!(!direct());
     route::remove(tun.index(), &via, None).unwrap();
+    // The change sees the direct one missing, and gives it again.
+    tun.apply(&config).unwrap();
+    assert!(direct());
 }

@@ -53,6 +53,26 @@ impl Settings {
         self.bare.retain(|a| *a != address);
     }
 
+    /// Returns the addresses as an Android tunnel is handed them. Android
+    /// adds a route to the network of each address by itself, so one of
+    /// `bare` is handed as a host's, alone in its network.
+    #[cfg_attr(
+        not(any(target_os = "android", test)),
+        expect(dead_code, reason = "Android's alone")
+    )]
+    pub(crate) fn lone_addresses(&self) -> Vec<Prefix> {
+        self.addresses
+            .iter()
+            .map(|a| {
+                if self.bare.contains(a) {
+                    Prefix::host(a.address())
+                } else {
+                    *a
+                }
+            })
+            .collect()
+    }
+
     /// Returns the routes the system is handed: one to each destination
     /// described, a preferred one first, since every route of the tunnel
     /// leads into it alike; and the network of each address, which
@@ -153,5 +173,30 @@ mod tests {
         };
         same.put_back(before.clone());
         assert_eq!(same, before);
+    }
+
+    #[test]
+    fn a_bare_addresss_network_is_no_route_of_the_tunnels() {
+        let r = |p: &str| Route::new(p.parse().unwrap());
+        let mut s = Settings {
+            mtu: None,
+            addresses: vec![
+                "10.7.0.1/24".parse().unwrap(),
+                "10.8.0.1/24".parse().unwrap(),
+            ],
+            bare: vec!["10.8.0.1/24".parse().unwrap()],
+            routes: Vec::new(),
+            resolvers: None,
+        };
+        assert_eq!(s.routed(), [r("10.7.0.0/24")]);
+        assert_eq!(
+            s.lone_addresses(),
+            [
+                "10.7.0.1/24".parse().unwrap(),
+                "10.8.0.1/32".parse().unwrap()
+            ]
+        );
+        s.routes.push(r("10.8.0.0/24"));
+        assert_eq!(s.routed(), [r("10.8.0.0/24"), r("10.7.0.0/24")]);
     }
 }

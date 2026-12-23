@@ -10,7 +10,25 @@ supported Rust is not counted as breaking.
 
 ## [Unreleased]
 
+### Added
+
+- `Tun::close` and `Tap::close`, which take an interface away while other
+  threads or tasks wait on it.
+- `Config::with_network_preference`: whether the interface or the machine's
+  own comes first where both are in one network.
+- `Config::with_advertised_preference`: the same for routes from router
+  advertisements.
+- `Tag::clean_up`, which removes what a killed run left without making an
+  interface.
+- The capabilities `CloseInterface` and `PreferNetworks`.
+
 ### Changed
+
+- `apply` puts right the addresses, routes and MTU of the interface that
+  another program changed.
+- A native TAP interface on Linux answers ARP for its own addresses alone.
+- The routing rules on Linux have priorities from 29000 to 30292, which a
+  program can rely on.
 
 - The documentation is shorter and easier to scan. The reference is a page
   on docs.rs too, as the module `reference`.
@@ -22,6 +40,13 @@ supported Rust is not counted as breaking.
   interface 0.
 - An interface gives back an IPv4 address that is alone in its network where
   `/proc/sys` is read-only, as in an ordinary container on Linux.
+- An IPv6 route without a gateway, through a native TAP interface on macOS,
+  reaches its destinations.
+- `route::add` of a direct route on Windows adds it where the program has a
+  route through a gateway to the same destination, where it reported success
+  and added nothing.
+- With addresses in several networks, a route to one of them leaves from the
+  interface's address in it.
 
 ## [0.1.0] - 2026-12-23
 

@@ -15,6 +15,11 @@ macro_rules! interface_handle {
             /// putting it back fails too, the error says so, and part of the
             /// change may remain.
             ///
+            /// What another program changed of the interface counts as a
+            /// difference: an address, route or MTU of `config` that the
+            /// system holds no longer is given again. To put the interface
+            /// right alone, apply the description it holds.
+            ///
             /// # A route that changes
             ///
             /// A route that changes in any part, and every route where the
@@ -46,6 +51,57 @@ macro_rules! interface_handle {
             ///   in.
             pub fn apply(&self, config: &crate::Config) -> crate::Result<()> {
                 self.interface.apply(config)
+            }
+
+            /// Closes the interface while other threads may still hold it, and
+            /// returns once the system has it no longer: its routes and
+            /// resolvers are taken back, and its name is free for another.
+            ///
+            /// Dropping the interface does the same. Close it where several
+            /// threads or tasks share it, so that none has to let go first:
+            ///
+            /// - **A read or a wait in progress ends** with
+            ///   [`crate::ErrorKind::Stopped`], and an async task that waits is
+            ///   woken to hear it.
+            /// - **Every later call** that reads, writes, changes or asks the
+            ///   system fails with [`crate::ErrorKind::Stopped`]. The
+            ///   description, name and index it had can still be read.
+            /// - **A second call** does nothing.
+            ///
+            /// In an app's tunnel on iOS, or in a Network Extension on macOS,
+            /// the interface itself is the provider's: this clears its settings
+            /// and leaves it to the provider, which can hand it over again.
+            ///
+            /// # Errors
+            ///
+            /// Fails with [`crate::ErrorKind::TimedOut`] where the system still
+            /// has the interface after a few seconds, such as on Linux in a
+            /// process that gave up the right to remove it, while a read waits
+            /// or another process holds the device. The interface is closed to
+            /// the program all the same, and another call tries again.
+            ///
+            /// # Examples
+            ///
+            /// ```no_run
+            #[doc = concat!("use nethertun::{Config, ErrorKind, ", stringify!($ty), "};")]
+            ///
+            /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+            #[doc = concat!("let interface = ", stringify!($ty), "::create(&Config::new(\"nt0\"))?;")]
+            /// std::thread::scope(|s| {
+            ///     s.spawn(|| {
+            ///         let mut buf = [0; 65_549];
+            ///         while let Ok(n) = interface.read(&mut buf) {
+            ///             println!("{n} bytes");
+            ///         }
+            ///     });
+            ///     std::thread::sleep(std::time::Duration::from_secs(60));
+            ///     interface.close()
+            /// })?;
+            /// # Ok(())
+            /// # }
+            /// ```
+            pub fn close(&self) -> crate::Result<()> {
+                self.interface.close(&self.device)
             }
 
             /// Returns whether the system forwards IPv4 and IPv6 packets between

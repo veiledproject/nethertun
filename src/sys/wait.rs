@@ -14,6 +14,15 @@ unsafe extern "C" {
     fn fcntl(fd: c_int, command: c_int, ...) -> c_int;
 }
 
+#[cfg(any(target_os = "linux", target_os = "android"))]
+unsafe extern "C" {
+    fn dup3(old: c_int, new: c_int, flags: c_int) -> c_int;
+}
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+unsafe extern "C" {
+    fn dup2(old: c_int, new: c_int) -> c_int;
+}
+
 /// `F_GETFL` and `F_SETFL`, the same on Linux, Android and Apple's systems.
 const F_GETFL: c_int = 3;
 const F_SETFL: c_int = 4;
@@ -88,6 +97,44 @@ fn ready(fd: RawFd, events: c_short, timeout: Duration) -> io::Result<bool> {
 #[cfg(target_os = "android")]
 pub(crate) fn failed(fd: RawFd) -> io::Result<bool> {
     ready(fd, 0, Duration::ZERO)
+}
+
+/// Puts a descriptor with nothing behind it in the place of `fd`, a number
+/// the caller owns and closes later, and so lets go of what `fd` was. The
+/// number stays open, so whoever borrowed it never finds another file
+/// there: a read of it gives the end of the file, a wait on it returns at
+/// once, and a write to it fails.
+pub(crate) fn replace(fd: RawFd) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    // The read end of a pipe that nobody can write to.
+    let (dead, writer) = io::pipe()?;
+    drop(writer);
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        /// `O_CLOEXEC`.
+        const O_CLOEXEC: c_int = 0o2_000_000;
+        // SAFETY: `dup3` takes two descriptors, both open, and a flag, and
+        // touches no memory of ours; the caller owns `fd`.
+        if unsafe { dup3(dead.as_raw_fd(), fd, O_CLOEXEC) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        const F_SETFD: c_int = 2;
+        const FD_CLOEXEC: c_int = 1;
+        // SAFETY: `dup2` takes two descriptors, both open, and touches no
+        // memory of ours; the caller owns `fd`.
+        if unsafe { dup2(dead.as_raw_fd(), fd) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: `fcntl` with `F_SETFD` takes the descriptor and an
+        // integer of flags, and touches no memory of ours.
+        if unsafe { fcntl(fd, F_SETFD, FD_CLOEXEC) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
 }
 
 /// Makes reads of `fd` return at once where nothing is there.

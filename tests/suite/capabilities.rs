@@ -887,6 +887,145 @@ pub(crate) fn bind_socket() {
     );
 }
 
+pub(crate) fn close_interface() {
+    let mut described = own(163).with_route(route_to("10.163.0.0/16"));
+    if supported(Capability::SetDomainResolvers) {
+        described = described
+            .with_resolvers(Resolvers::new([ip(at(163, 53))]).with_domain("c163.nethertun.test"));
+    }
+    check(
+        Capability::CloseInterface,
+        || {
+            closes(
+                || Tun::create(&described).unwrap(),
+                Tun::device,
+                Tun::close,
+                |t| t.apply(&described),
+                Tun::index,
+            );
+            for mode in [TapMode::Emulated, TapMode::Native] {
+                let config = own(164).with_tap_mode(mode);
+                if mode == TapMode::Native && !supported(Capability::CreateNativeTap) {
+                    continue;
+                }
+                closes(
+                    || Tap::create(&config).unwrap(),
+                    Tap::device,
+                    Tap::close,
+                    |t| t.apply(&config),
+                    Tap::index,
+                );
+            }
+        },
+        || Tun::create(&described),
+    );
+}
+
+/// A waker that counts how often it is woken.
+#[derive(Default)]
+struct Woken(std::sync::atomic::AtomicUsize);
+
+impl std::task::Wake for Woken {
+    fn wake(self: std::sync::Arc<Self>) {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// Checks that an interface closes beneath a read, a wait and a task, that
+/// it is gone from the system then, and that another of its name takes its
+/// place unharmed by the first.
+fn closes<T: Sync>(
+    make: impl Fn() -> T,
+    device: impl Fn(&T) -> &nethertun::Device + Sync,
+    close: impl Fn(&T) -> nethertun::Result<()>,
+    apply: impl Fn(&T) -> nethertun::Result<()>,
+    index: impl Fn(&T) -> u32,
+) {
+    use std::sync::atomic::Ordering;
+    use std::time::Instant;
+    let stopped = |r: nethertun::Result<()>| {
+        assert_eq!(r.map_err(|e| e.kind()), Err(ErrorKind::Stopped));
+    };
+    let first = make();
+    let was = index(&first);
+    let woken = std::sync::Arc::new(Woken::default());
+    let waker = std::task::Waker::from(std::sync::Arc::clone(&woken));
+    let mut cx = std::task::Context::from_waker(&waker);
+    std::thread::scope(|s| {
+        // Until the interface closes, each takes what the system sends.
+        let read = s.spawn(|| {
+            let mut buf = vec![0; 65_549];
+            loop {
+                if let Err(e) = device(&first).read(&mut buf) {
+                    return e.kind();
+                }
+            }
+        });
+        let waits = s.spawn(|| {
+            let mut buf = vec![0; 65_549];
+            loop {
+                assert!(device(&first).readable(Duration::from_secs(60)).unwrap());
+                if let Err(e) = device(&first).read(&mut buf) {
+                    return e.kind();
+                }
+            }
+        });
+        std::thread::sleep(Duration::from_millis(300));
+        // The last look finds nothing, and waits.
+        let mut before = 0;
+        for _ in 0..1000 {
+            before = woken.0.load(Ordering::SeqCst);
+            if device(&first).poll_readable(&mut cx).is_pending() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let began = Instant::now();
+        close(&first).unwrap();
+        assert_eq!(read.join().unwrap(), ErrorKind::Stopped);
+        assert_eq!(waits.join().unwrap(), ErrorKind::Stopped);
+        assert!(
+            began.elapsed() < Duration::from_secs(20),
+            "it took {:?}",
+            began.elapsed()
+        );
+        assert!(
+            settles(|| woken.0.load(Ordering::SeqCst) > before),
+            "the task sleeps on"
+        );
+    });
+    assert!(device(&first).poll_readable(&mut cx).is_ready());
+    assert!(device(&first).readable(Duration::from_secs(60)).unwrap());
+    stopped(device(&first).read(&mut [0; 100]).map(drop));
+    let mut packet = vec![0; 60];
+    (packet[0], packet[12], packet[13]) = (0x45, 8, 0);
+    stopped(device(&first).write(&packet));
+    stopped(apply(&first));
+    close(&first).unwrap();
+    // A provider's tunnel stays the provider's.
+    if !tunnel_stays() {
+        assert!(
+            system::interfaces().unwrap().iter().all(|i| i.index != was),
+            "interface {was} is still there"
+        );
+    }
+    // Its name, addresses and routes are free, and dropping it touches
+    // nothing of the one that has them now.
+    let second = make();
+    drop(first);
+    let now = index(&second);
+    assert!(route::list().unwrap().iter().any(|r| r.index == now));
+    assert!(system::interfaces().unwrap().iter().any(|i| i.index == now));
+    apply(&second).unwrap();
+    let write = device(&second).write(&packet);
+    assert!(write.is_ok(), "{write:?}");
+}
+
+/// Whether the interface is a provider's, which it keeps when it closes.
+fn tunnel_stays() -> bool {
+    handed() && !cfg!(target_os = "android")
+}
+
 pub(crate) fn protect_socket() {
     let described = own(127).with_route(route_to(FAR_NET));
     check(

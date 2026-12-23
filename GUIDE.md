@@ -10,6 +10,7 @@ uses first. The code is the same on every system.
 | Send some networks and domains through it | [A split tunnel](#a-split-tunnel) |
 | Write the packet loop | [Blocking](#reading-and-writing-packets), [async](#reading-in-an-async-program) |
 | Change the interface while it runs | [Changing a running interface](#changing-a-running-interface) |
+| Stop the packet loop and close the interface | [Closing an interface](#closing-an-interface) |
 | Handle errors and what a system lacks | [Errors](#errors), [What each system supports](#what-each-system-supports) |
 | Clean up after a crash | [A clean start after a crash](#a-clean-start-after-a-crash) |
 | Choose which route wins | [Routes](#routes) |
@@ -322,7 +323,51 @@ an address, the MTU, the resolvers, the forwarding or the tag.
 - **A route learned from a router advertisement** can move into the
   description too. A separate `route::add` for it gives `Refused`.
 
+- **What another program changed** comes back: `apply` with
+  `tun.config()` puts right an address, route or MTU of the interface that
+  something else removed or changed.
+
 Run `cargo run --example change`.
+
+## Closing an interface
+
+An interface goes when it drops. Where several threads share it, `close`
+takes it away without waiting for them to let go: a read in progress ends
+with `ErrorKind::Stopped`, and so does every later one.
+
+```rust,no_run
+use std::time::Duration;
+
+use nethertun::{Config, ErrorKind, Tun};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let tun = Tun::create(&Config::new("tun0").with_address("10.7.0.1/24".parse()?))?;
+    std::thread::scope(|threads| {
+        threads.spawn(|| {
+            let mut packet = vec![0; 65_535];
+            loop {
+                match tun.read(&mut packet) {
+                    Ok(n) => println!("{n} bytes"),
+                    Err(e) if e.kind() == ErrorKind::Stopped => break,
+                    Err(e) => eprintln!("{e}"),
+                }
+            }
+        });
+        std::thread::sleep(Duration::from_secs(60));
+        tun.close()
+    })?;
+    Ok(())
+}
+```
+
+- **When `close` returns**, the routes and DNS servers are taken back, and
+  the interface's name is free for another.
+- **An async task** that waits on the device is woken, and its read gives
+  `Stopped`.
+- **In an app's tunnel** on iOS, or a Network Extension on macOS, the tunnel
+  itself stays the provider's, with its settings cleared.
+
+Run `cargo run --example change`, which ends its reader this way.
 
 ## Errors
 
@@ -421,6 +466,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
   is free again when that process ends, however it ends.
 - **On Android and iOS** the system keeps nothing of a killed run, so there is
   nothing to remove.
+- **To clean up alone**, without making an interface, call `Tag::clean_up`:
+  for a command that puts the machine right after the program was killed.
 
 The reference covers [containers and network
 namespaces](https://github.com/veiledproject/nethertun/blob/main/REFERENCE.md#containers-and-namespaces-on-linux).
@@ -467,7 +514,30 @@ A route in reserve keeps a way ready. Run `cargo run --example failover`
 for a preferred route through one tunnel and a route in reserve through
 another.
 
-Other parts of a route:
+### The interface's own networks
+
+An address brings a route to its network: `192.168.1.200/24` one to
+`192.168.1.0/24`. Where the machine is in that network already, say which
+interface takes its traffic:
+
+```rust
+use nethertun::{Config, Preference};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // The machine's own interface keeps the network while it is there.
+    let config = Config::new("tun0")
+        .with_address("192.168.1.200/24".parse()?)
+        .with_network_preference(Preference::Reserve);
+    let _ = config;
+    Ok(())
+}
+```
+
+- Without a preference, the system's own rules say which comes first.
+- `with_advertised_preference` does the same for the routes taken from router
+  advertisements.
+
+### Other parts of a route
 
 - `with_onlink` takes the gateway as a neighbour on the link, even where it is
   in no network of the interface's addresses.

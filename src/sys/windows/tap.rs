@@ -528,6 +528,8 @@ struct State {
     /// A frame the device closed by a restart had read and no caller had
     /// taken, which the next read returns.
     carried: Option<Vec<u8>>,
+    /// Whether the interface is going: no call takes the device any more.
+    ended: bool,
 }
 
 /// An open adapter of the `tap-windows6` driver.
@@ -535,6 +537,8 @@ pub(crate) struct Tap {
     state: Mutex<State>,
     /// Woken when a restart gives the device back.
     back: Condvar,
+    /// Whether the adapter was removed.
+    removed: AtomicBool,
     pub(crate) luid: u64,
     mac: Mutex<[u8; 6]>,
     pub(crate) alias: String,
@@ -660,7 +664,9 @@ impl Tap {
                 failed: 0,
                 nonblocking: false,
                 carried: None,
+                ended: false,
             }),
+            removed: AtomicBool::new(false),
             back: Condvar::new(),
             luid,
             mac: Mutex::new(mac),
@@ -690,6 +696,9 @@ impl Tap {
     fn device(&self, end: Instant, limited: bool) -> io::Result<Option<(Arc<OvFile>, u64)>> {
         let mut state = self.state();
         loop {
+            if state.ended {
+                return Err(gone());
+            }
             match &state.slot {
                 Slot::Open(io) => return Ok(Some((Arc::clone(io), state.restarts))),
                 Slot::Gone => return Err(gone()),
@@ -1278,8 +1287,56 @@ fn control(handle: Handle, code: u32, input: &[u8], output: &mut [u8]) -> io::Re
 
 impl Drop for Tap {
     fn drop(&mut self) {
-        let state = self.state.get_mut().unwrap_or_else(PoisonError::into_inner);
-        if let Slot::Open(io) = std::mem::replace(&mut state.slot, Slot::Gone) {
+        let _ = self.end();
+    }
+}
+
+impl Tap {
+    /// Closes the device, once every call that holds it has let go, and
+    /// removes the adapter. Those that wait on it are cancelled.
+    pub(crate) fn end(&self) -> io::Result<()> {
+        if self.removed.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let mut state = self.state();
+        state.ended = true;
+        self.back.notify_all();
+        let end = Instant::now() + SETTLE;
+        // A call that opens a lost device puts it back first.
+        while matches!(state.slot, Slot::Restarting) {
+            let left = end.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "the TAP adapter's restart did not end",
+                ));
+            }
+            state = self
+                .back
+                .wait_timeout(state, left)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+        let old = std::mem::replace(&mut state.slot, Slot::Gone);
+        drop(state);
+        if let Slot::Open(mut io) = old {
+            let io = loop {
+                match Arc::try_unwrap(io) {
+                    Ok(io) => break io,
+                    Err(held) => {
+                        held.cancel_all();
+                        if Instant::now() >= end {
+                            self.give(Slot::Open(held));
+                            return Err(io::Error::new(
+                                io::ErrorKind::TimedOut,
+                                "a read or write of the TAP adapter would not end",
+                            ));
+                        }
+                        std::thread::sleep(Duration::from_millis(2));
+                        io = held;
+                    }
+                }
+            };
             let _ = control(
                 io.handle(),
                 IOCTL_SET_MEDIA_STATUS,
@@ -1289,7 +1346,9 @@ impl Drop for Tap {
             // Closed here, before the adapter is removed.
             drop(io);
         }
-        let _ = super::setup::remove(&self.id);
+        super::setup::remove(&self.id)?;
+        self.removed.store(true, Ordering::Release);
+        Ok(())
     }
 }
 

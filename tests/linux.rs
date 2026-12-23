@@ -1400,6 +1400,25 @@ fn in_ordinary_container() -> bool {
     ok
 }
 
+/// A native TAP interface is made where the settings of ARP cannot be
+/// written, and keeps the kernel's.
+#[test]
+#[ignore = "changes the machine: run by `cargo xtask linux`"]
+fn an_ordinary_container_makes_a_native_tap() {
+    if !in_ordinary_container() {
+        return;
+    }
+    let tap = Tap::create(
+        &Config::new("nt-plain1")
+            .with_tap_mode(TapMode::Native)
+            .with_address("10.77.8.5/24".parse().unwrap()),
+    )
+    .unwrap();
+    assert_eq!(tap.mode(), TapMode::Native);
+    let ignore = std::fs::read_to_string("/proc/sys/net/ipv4/conf/nt-plain1/arp_ignore").unwrap();
+    assert_eq!(ignore.trim(), "0");
+}
+
 #[test]
 #[ignore = "changes the machine: run by `cargo xtask linux`"]
 fn an_ordinary_container_gives_a_lone_address_back() {
@@ -2346,12 +2365,16 @@ fn a_failed_change_does_not_restore_routes_the_caller_removed() {
     }
     let a = Route::new("10.97.1.0/24".parse().unwrap());
     let b = Route::new("10.97.2.0/24".parse().unwrap());
-    let config = Config::new("nt-undo9").with_route(a).with_route(b);
+    let config = Config::new("nt-undo9")
+        .with_tag(Tag::new(208).unwrap())
+        .with_route(a)
+        .with_route(b);
     let tun = Tun::create(&config).unwrap();
     for r in [a, b] {
-        route::remove(tun.index(), &r, None).unwrap();
+        route::remove(tun.index(), &r, config.tag()).unwrap();
     }
-    let e = tun.apply(&config.without_route(a)).unwrap_err();
+    add_unasked("nt-undo9", "208");
+    let e = tun.apply(&config.clone().without_route(a)).unwrap_err();
     assert_eq!(e.kind(), ErrorKind::Mismatch, "{e}");
     let routes = route::list().unwrap();
     assert!(
@@ -2359,6 +2382,25 @@ fn a_failed_change_does_not_restore_routes_the_caller_removed() {
             && [a.destination(), b.destination()].contains(&r.route.destination())),
         "{routes:?}"
     );
+    // A change that succeeds gives the interface what it describes.
+    ip(&["route", "del", "10.99.0.0/16", "dev", "nt-undo9"]);
+    tun.apply(&config).unwrap();
+    let routes = route::list().unwrap();
+    for r in [a, b] {
+        assert!(
+            routes
+                .iter()
+                .any(|h| h.index == tun.index() && h.route.destination() == r.destination()),
+            "{routes:?}"
+        );
+    }
+}
+
+/// Adds a route through interface `name` with the tag `tag` that no
+/// description asked for, so that the next change is found to differ once
+/// all its steps are taken, and is undone.
+fn add_unasked(name: &str, tag: &str) {
+    ip(&["route", "add", "10.99.0.0/16", "dev", name, "proto", tag]);
 }
 
 #[test]
@@ -2399,8 +2441,16 @@ fn a_reserve_route_does_not_stand_in_for_a_missing_plain_route() {
             .with_route(last);
         let tun = Tun::create(&config).unwrap();
         route::remove(tun.index(), &plain, None).unwrap();
-        let err = tun.apply(&config).unwrap_err();
-        assert_eq!(err.kind(), ErrorKind::Mismatch, "{err}");
+        let there = || {
+            let routes = ip(&["route", "show", "table", "all", "dev", "nt-two9"]);
+            routes
+                .lines()
+                .any(|l| l.contains("10.77.0.0/16") && !l.contains("via"))
+        };
+        assert!(!there());
+        // The change sees it missing, and gives it again.
+        tun.apply(&config).unwrap();
+        assert!(there());
     }
 }
 
@@ -2433,6 +2483,7 @@ fn a_failed_change_leaves_addresses_and_routes_removed_outside_the_crate_absent(
     let b = Route::new("10.97.2.0/24".parse().unwrap());
     let addr = "10.97.3.5/24".parse().unwrap();
     let config = Config::new("nt-undo8")
+        .with_tag(Tag::new(209).unwrap())
         .with_address(addr)
         .with_route(a)
         .with_route(b);
@@ -2447,7 +2498,8 @@ fn a_failed_change_leaves_addresses_and_routes_removed_outside_the_crate_absent(
         "333",
     ]);
     ip(&["address", "del", "10.97.3.5/24", "dev", "nt-undo8"]);
-    route::remove(tun.index(), &b, None).unwrap();
+    route::remove(tun.index(), &b, config.tag()).unwrap();
+    add_unasked("nt-undo8", "209");
     let e = tun
         .apply(&config.without_route(a).without_address(addr))
         .unwrap_err();
@@ -3054,10 +3106,6 @@ fn a_native_tap_tells_of_its_own_addresses_alone() {
     let tap = Tap::create(&config("nt-arp0", "10.77.0.5/24")).unwrap();
     let setting =
         |s: &str| std::fs::read_to_string(format!("/proc/sys/net/ipv4/conf/nt-arp0/{s}")).unwrap();
-    if std::env::var_os("NETHERTUN_READ_ONLY_SETTINGS").is_some() {
-        assert_eq!(setting("arp_ignore").trim(), "0");
-        return;
-    }
     assert_eq!(setting("arp_ignore").trim(), "1");
     assert_eq!(setting("arp_announce").trim(), "2");
     let asked = |target: [u8; 4]| {
@@ -3091,4 +3139,88 @@ fn a_native_tap_tells_of_its_own_addresses_alone() {
         !asked([10, 77, 1, 5]),
         "it answered for another interface's"
     );
+}
+
+/// Gives up every capability of this thread, as a program does that needs
+/// none once its interface is made.
+fn give_up_capabilities() {
+    unsafe extern "C" {
+        fn capset(header: *const u32, data: *const u32) -> i32;
+    }
+    /// `_LINUX_CAPABILITY_VERSION_3`.
+    const VERSION: u32 = 0x2008_0522;
+    let (header, none) = ([VERSION, 0], [0u32; 6]);
+    // SAFETY: reads a header of two words, for this thread, and the two
+    // sets of three words that version 3 has, both live for the call.
+    assert_eq!(unsafe { capset(header.as_ptr(), none.as_ptr()) }, 0);
+}
+
+/// A process that may no longer remove its interface still closes it, once
+/// nobody else holds the device.
+#[test]
+#[ignore = "changes the machine"]
+fn an_interface_closes_after_the_process_gave_up_its_rights() {
+    use std::os::fd::AsFd;
+    if !in_container() {
+        return;
+    }
+    let there = |tun: &Tun| {
+        let index = tun.index();
+        system::interfaces()
+            .unwrap()
+            .iter()
+            .any(|i| i.index == index)
+    };
+    let config = |n: u8| {
+        Config::new(&format!("nt-cl{n}")).with_address(format!("10.78.{n}.5/24").parse().unwrap())
+    };
+    let (alone, held) = (
+        Tun::create(&config(1)).unwrap(),
+        Tun::create(&config(2)).unwrap(),
+    );
+    std::thread::spawn(move || {
+        give_up_capabilities();
+        assert_eq!(
+            Tun::create(&config(3)).unwrap_err().kind(),
+            ErrorKind::PermissionDenied
+        );
+        alone.close().unwrap();
+        assert!(!there(&alone));
+        // Another holder of the device keeps the interface.
+        let other = held.device().as_fd().try_clone_to_owned().unwrap();
+        assert_eq!(held.close().unwrap_err().kind(), ErrorKind::TimedOut);
+        assert!(there(&held));
+        assert_eq!(
+            held.read(&mut [0; 100]).unwrap_err().kind(),
+            ErrorKind::Stopped
+        );
+        drop(other);
+        held.close().unwrap();
+        assert!(!there(&held));
+    })
+    .join()
+    .unwrap();
+}
+
+/// Closing takes the interface from another holder of its device, too.
+#[test]
+#[ignore = "changes the machine"]
+fn a_closed_interface_goes_from_every_holder_of_its_device() {
+    use std::io::Read;
+    use std::os::fd::AsFd;
+    if !in_container() {
+        return;
+    }
+    let config = Config::new("nt-cl4").with_address("10.78.4.5/24".parse().unwrap());
+    let tun = Tun::create(&config).unwrap();
+    let mut other = std::fs::File::from(tun.device().as_fd().try_clone_to_owned().unwrap());
+    tun.close().unwrap();
+    assert!(
+        system::interfaces()
+            .unwrap()
+            .iter()
+            .all(|i| i.name != "nt-cl4")
+    );
+    assert!(other.read(&mut [0; 100]).is_err());
+    Tun::create(&config).unwrap();
 }

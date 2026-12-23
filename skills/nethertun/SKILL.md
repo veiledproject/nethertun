@@ -158,6 +158,9 @@ fn connect(tun: &Tun, server: SocketAddr) -> io::Result<UdpSocket> {
 - `Tun` is `Sync`: share it by reference or in an `Arc`. One thread can
   read while another writes. Keep it in a variable: `let _ =
   Tun::create(…)` removes the interface at once.
+- To end a loop that waits in `read`, call `tun.close()` from another thread:
+  the read fails with `ErrorKind::Stopped`. It takes the routes and DNS
+  servers back, as a drop does.
 - Ask `tun.name()` for the name. macOS, Android and iOS choose their own.
 - `read` waits, so in async code never call it on a blocking device. This
   works with any runtime and on every system, unlike tokio's `AsyncFd`,

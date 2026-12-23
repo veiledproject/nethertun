@@ -341,6 +341,7 @@ pub(crate) fn supported(capability: Capability) -> bool {
         | Capability::SetRoutes
         | Capability::RouteAllTraffic
         | Capability::UpdateWhileRunning
+        | Capability::CloseInterface
         | Capability::PreferRoutes
         | Capability::ReserveRoutes
         | Capability::PreferNetworks
@@ -501,7 +502,15 @@ pub(crate) fn create(
             taps.retain(|(_, t)| t.strong_count() > 0);
             taps.push((index, std::sync::Arc::downgrade(&tap)));
         }
-        return Ok((Device::Tap(TapDevice { tap, index }), alias, index));
+        return Ok((
+            Device::Tap(TapDevice {
+                tap,
+                index,
+                forgotten: AtomicBool::new(false),
+            }),
+            alias,
+            index,
+        ));
     }
     // Loaded first: a library that is not there is no reason to try again.
     embed::wintun()?;
@@ -618,6 +627,8 @@ fn make_wintun(name: &str, guid: &Guid) -> io::Result<(WintunDevice, u32)> {
             held: std::sync::Mutex::new(None),
             nonblocking: AtomicBool::new(false),
             waits: crate::notify::id(),
+            closing: AtomicBool::new(false),
+            ended: std::sync::RwLock::new(false),
         },
         index,
     ))
@@ -990,6 +1001,59 @@ pub(crate) fn add_route(index: u32, route: &Route, tag: u8) -> io::Result<()> {
     add_settling(index, route, tag, false)
 }
 
+/// Adds the row of `route`, and returns whether it was added, as
+/// [`iphlp::add_route`] does.
+///
+/// Windows takes a route through a gateway beside a direct one to the same
+/// destination and interface, but no direct one beside one through a gateway:
+/// it says that the direct one is there. The program's own routes in the way
+/// go for a moment, and come back after it. One of another's stays, and the
+/// addition fails.
+fn add_direct_first(luid: u64, index: u32, route: &Route, metric: u32) -> io::Result<bool> {
+    let (dst, gateway) = (route.destination(), route.gateway());
+    if iphlp::add_route(index, dst, gateway, Some(metric))? {
+        return Ok(true);
+    }
+    let net = dst.network();
+    let same: Vec<iphlp::Entry> = iphlp::routes()?
+        .into_iter()
+        .filter(|e| e.index == index && e.prefix == net)
+        .collect();
+    if gateway.is_some() || same.is_empty() || same.iter().any(|e| e.gateway.is_none()) {
+        return Ok(false);
+    }
+    if !same
+        .iter()
+        .all(|e| known().added.contains(&(luid, net, e.gateway)))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            format!(
+                "the system holds a route to {dst} through the interface by a gateway, and Windows takes no direct one after it"
+            ),
+        ));
+    }
+    let back = || {
+        same.iter()
+            .try_for_each(|e| iphlp::add_route(index, dst, e.gateway, Some(e.metric)).map(drop))
+    };
+    let made = same
+        .iter()
+        .try_for_each(|e| iphlp::remove_route(index, dst, e.gateway))
+        .and_then(|()| iphlp::add_route(index, dst, None, Some(metric)));
+    let put = back();
+    let made = made?;
+    if let Err(e) = put {
+        if made {
+            // Without the direct one, the others are taken again.
+            let _ = iphlp::remove_route(index, dst, None);
+            let _ = back();
+        }
+        return Err(e);
+    }
+    Ok(made)
+}
+
 /// Adds a route as [`add_route`] does, while this thread settles. A route
 /// that `replaces` the program's others to its destination takes the place
 /// of one of them that is the same route of the system's, with its own
@@ -1049,7 +1113,7 @@ fn add_settling(index: u32, route: &Route, tag: u8, replaces: bool) -> io::Resul
         (false, Some(Preference::Preferred)) => 0,
         (false, None) => PLAIN_METRIC,
     };
-    let made = match iphlp::add_route(index, route.destination(), route.gateway(), Some(metric)) {
+    let made = match add_direct_first(luid, index, route, metric) {
         Ok(made) => made,
         Err(e) => {
             unrecord();
@@ -2882,6 +2946,19 @@ impl Device {
         }
     }
 
+    /// Takes the adapter away while the device still lives, and ends every
+    /// read and write that waits on it.
+    pub(crate) fn close(&self, _borrowed: bool) -> io::Result<()> {
+        match self {
+            Device::Wintun(w) => {
+                w.end();
+                Ok(())
+            }
+            Device::Tap(t) => t.end(),
+            Device::Relay(_) => Ok(()),
+        }
+    }
+
     /// Has `waker` woken once a read will not wait.
     pub(crate) fn register(&self, waker: &std::task::Waker) -> io::Result<()> {
         match self {
@@ -2938,11 +3015,31 @@ impl std::error::Error for RelayClosed {
 pub(crate) struct TapDevice {
     tap: std::sync::Arc<tap::Tap>,
     index: u32,
+    /// Whether the adapter's records went already: a later adapter may get
+    /// its index.
+    forgotten: AtomicBool,
+}
+
+impl TapDevice {
+    fn end(&self) -> io::Result<()> {
+        self.tap.end()?;
+        self.forget();
+        Ok(())
+    }
+
+    fn forget(&self) {
+        if !self.forgotten.swap(true, Ordering::AcqRel) {
+            forget(self.index);
+            TAPS.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .retain(|(i, _)| *i != self.index);
+        }
+    }
 }
 
 impl Drop for TapDevice {
     fn drop(&mut self) {
-        forget(self.index);
+        self.forget();
     }
 }
 
@@ -2969,6 +3066,11 @@ pub(crate) struct WintunDevice {
     nonblocking: AtomicBool,
     /// The session's number among the waits of [`crate::notify`].
     waits: u64,
+    /// Whether the device is closing, which each wait looks for.
+    closing: AtomicBool,
+    /// Whether the session has ended. Each call holds the lock for reading
+    /// while it uses the session, which ends under the lock for writing.
+    ended: std::sync::RwLock<bool>,
 }
 
 impl std::fmt::Debug for WintunDevice {
@@ -2982,8 +3084,8 @@ impl std::fmt::Debug for WintunDevice {
 // SAFETY: the handles are Wintun's and the system's, not tied to a thread;
 // Wintun allows one thread to receive while another sends on one session,
 // a held packet is the session's memory, reached only under its lock, and
-// the adapter and session are closed only in `drop`, when no other
-// reference is left.
+// the adapter and session are closed only in `end`, once, under the lock
+// that every use of them holds.
 unsafe impl Send for WintunDevice {}
 // SAFETY: as above: every method takes `&self`. Wintun's receive and send
 // may run at once from different threads, and so may several receives,
@@ -2994,6 +3096,64 @@ unsafe impl Send for WintunDevice {}
 unsafe impl Sync for WintunDevice {}
 
 impl WintunDevice {
+    /// Returns a hold on the session, which does not end while it lives, or
+    /// fails where it ended or is about to.
+    fn session(&self) -> io::Result<std::sync::RwLockReadGuard<'_, bool>> {
+        if !self.closing.load(Ordering::Acquire) {
+            let ended = self
+                .ended
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !*ended {
+                return Ok(ended);
+            }
+        }
+        Err(closed())
+    }
+
+    /// Fails where the device is closing.
+    fn check_open(&self) -> io::Result<()> {
+        if self.closing.load(Ordering::Acquire) {
+            return Err(closed());
+        }
+        Ok(())
+    }
+
+    /// Ends the session and closes the adapter, once every call that uses
+    /// them has returned: a wait looks each [`TAKEN`] whether it is to end.
+    fn end(&self) {
+        self.closing.store(true, Ordering::Release);
+        // The event wakes one wait at once, while its session is there.
+        if !*self
+            .ended
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        {
+            self.pass_on();
+        }
+        let mut ended = self
+            .ended
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if *ended {
+            return;
+        }
+        *ended = true;
+        forget(self.index);
+        // A wait lets go of the session's event before the session ends.
+        crate::notify::forget(self.waits);
+        if let Some((packet, _)) = self.held().take() {
+            // SAFETY: `packet` came from this session's receive and was
+            // never released; the session is still alive.
+            unsafe { (self.wintun.release)(self.session, packet) };
+        }
+        // SAFETY: the session and the adapter were made in `create` and are
+        // ended and closed once, here, while nothing else uses them.
+        unsafe { (self.wintun.end_session)(self.session) };
+        // SAFETY: as above.
+        unsafe { self.wintun.close(self.adapter) };
+    }
+
     /// Waits at most `ms` on the session's event.
     fn wait(&self, ms: u32) -> io::Result<bool> {
         // SAFETY: `event` is the session's read event, alive while `self`
@@ -3060,11 +3220,13 @@ impl WintunDevice {
     }
 
     pub(crate) fn readable(&self, timeout: Duration) -> io::Result<bool> {
+        let _session = self.session()?;
         // In slices: a task's wait may take the event first, and the ring
         // is looked at again after each.
         let end = crate::deadline(timeout);
         let mut took = false;
         loop {
+            self.check_open()?;
             if self.ready() {
                 if took {
                     self.pass_on();
@@ -3094,6 +3256,7 @@ impl WintunDevice {
     /// event once a packet comes to a ring a receive found empty, and the
     /// task looks at the ring itself when woken.
     fn register(&self, waker: &std::task::Waker) -> io::Result<()> {
+        let _session = self.session()?;
         crate::notify::register(
             self.waits,
             crate::notify::Source::Raw(self.event as usize),
@@ -3110,8 +3273,10 @@ impl WintunDevice {
 
     /// Receives one packet, waiting for one unless `nonblocking`.
     fn read_as(&self, buf: &mut [u8], nonblocking: bool) -> io::Result<usize> {
+        let _session = self.session()?;
         let mut took = false;
         loop {
+            self.check_open()?;
             let got = {
                 let mut held = self.held();
                 match held.take() {
@@ -3174,8 +3339,10 @@ impl WintunDevice {
         // A full ring has room again once the system has taken what it
         // holds: a non-blocking write says so, and a blocking one waits for
         // it, within a bound.
+        let _session = self.session()?;
         let end = std::time::Instant::now() + RING_WAIT;
         let out = loop {
+            self.check_open()?;
             // SAFETY: `session` is alive while `self` is.
             let out = unsafe { (self.wintun.allocate)(self.session, size) };
             if !out.is_null() {
@@ -3196,6 +3363,11 @@ impl WintunDevice {
         unsafe { (self.wintun.send)(self.session, out) };
         Ok(())
     }
+}
+
+/// The error of a call on an adapter that is closed, or closing.
+fn closed() -> io::Error {
+    io::Error::new(io::ErrorKind::NotFound, "the adapter is closed")
 }
 
 /// `ERROR_BUFFER_OVERFLOW`, which Wintun's allocation gives where the ring
@@ -3225,23 +3397,7 @@ fn ring_full(e: io::Error, nonblocking: bool, over: bool) -> Option<io::Error> {
 
 impl Drop for WintunDevice {
     fn drop(&mut self) {
-        forget(self.index);
-        // A wait lets go of the session's event before the session ends.
-        crate::notify::forget(self.waits);
-        let held = self
-            .held
-            .get_mut()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some((packet, _)) = held.take() {
-            // SAFETY: `packet` came from this session's receive and was
-            // never released; the session is still alive.
-            unsafe { (self.wintun.release)(self.session, packet) };
-        }
-        // SAFETY: the session and the adapter were made in `create` and are
-        // ended and closed once, here, when nothing else holds the adapter.
-        unsafe { (self.wintun.end_session)(self.session) };
-        // SAFETY: as above.
-        unsafe { self.wintun.close(self.adapter) };
+        self.end();
     }
 }
 
@@ -3254,6 +3410,8 @@ pub(crate) struct Interface {
     families: Vec<bool>,
     /// Whether the interface is going.
     closing: AtomicBool,
+    /// Whether its resolver rules went already.
+    gone: AtomicBool,
     /// The addresses the interface gave its adapter, which it takes back:
     /// an address the adapter held already is another's.
     made: std::sync::Mutex<Vec<Prefix>>,
@@ -3271,6 +3429,17 @@ const MAX_ADDRESSES: usize = 4 * crate::MAX_ENTRIES;
 /// The interface's resolver rules go with it.
 impl Drop for Interface {
     fn drop(&mut self) {
+        self.let_go();
+    }
+}
+
+impl Interface {
+    /// Takes the interface's resolver rules back, once: a later adapter may
+    /// get its LUID.
+    pub(crate) fn let_go(&self) {
+        if self.gone.swap(true, Ordering::AcqRel) {
+            return;
+        }
         let rule = resolver_rules()
             .iter()
             .find(|(l, _, _, _)| *l == self.luid)
@@ -3314,6 +3483,7 @@ impl Interface {
             luid,
             families: families_of(index),
             closing: AtomicBool::new(false),
+            gone: AtomicBool::new(false),
             made: std::sync::Mutex::new(Vec::new()),
             metric_owed: AtomicBool::new(false),
             discovery: std::sync::Mutex::new(None),

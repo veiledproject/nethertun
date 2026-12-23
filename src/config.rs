@@ -1247,6 +1247,9 @@ pub enum TapMode {
     /// The system's own TAP interface, which carries Ethernet frames of every
     /// EtherType, and which the system can put in a bridge of its own.
     ///
+    /// On Linux it answers ARP for its own addresses alone, not for those of
+    /// the machine's other interfaces.
+    ///
     /// Where the system has none, making it fails with
     /// [`ErrorKind::Unsupported`]: see [`crate::Capability::CreateNativeTap`].
     Native,
@@ -2141,5 +2144,55 @@ mod tests {
         assert!(Tag::new(4).is_err());
         assert!(Tag::new(255).is_err());
         assert_eq!(Tag::new(201).unwrap().get(), 201);
+    }
+
+    #[test]
+    fn a_network_with_a_preference_is_a_route_the_program_does_not_see() {
+        let route = |p: &str| Route::new(p.parse().unwrap());
+        let plain = Config::new("nt0")
+            .with_address("10.7.0.5/24".parse().unwrap())
+            .with_address("10.7.0.6/24".parse().unwrap())
+            .with_address("10.7.1.5/32".parse().unwrap())
+            .with_address("fe80::5/64".parse().unwrap())
+            .with_address("2001:db8::5/64".parse().unwrap());
+        assert_eq!(plain.with_networks().unwrap(), plain);
+        let config = plain.with_network_preference(Preference::Reserve);
+        let whole = config.with_networks().unwrap();
+        // Each network once, none of an address alone or of a link's own.
+        assert_eq!(
+            whole.routes(),
+            [
+                route("10.7.0.0/24").reserve(),
+                route("2001:db8::/64").reserve()
+            ]
+        );
+        assert_eq!(whole.with_networks().unwrap(), whole);
+        assert_eq!(whole.given(), config);
+        // The program's own route to a network says how it is used.
+        let own = config.with_route(route("10.7.0.0/24").preferred());
+        let whole = own.with_networks().unwrap();
+        assert_eq!(
+            whole.routes(),
+            [
+                route("10.7.0.0/24").preferred(),
+                route("2001:db8::/64").reserve()
+            ]
+        );
+        assert_eq!(whole.given(), own);
+    }
+
+    #[test]
+    fn the_networks_routes_count_among_a_descriptions() {
+        let full = (0..MAX_ENTRIES).fold(Config::new("nt0"), |c, i| {
+            let [_, _, a, b] = u32::try_from(i).unwrap().to_be_bytes();
+            c.with_route(Route::new(format!("10.8.{a}.{b}/32").parse().unwrap()))
+        });
+        let full = full.with_network_preference(Preference::Preferred);
+        full.with_networks().unwrap();
+        let e = full
+            .with_address("10.7.0.5/24".parse().unwrap())
+            .with_networks()
+            .unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::InvalidInput);
     }
 }

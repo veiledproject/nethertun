@@ -36,6 +36,11 @@ one, doing only what differs.
   short, the error says so, and part of the change may remain.
 - `apply` removes a route the new description changes before it adds the
   new form, so for a moment the interface has no route there.
+- **Changes by others.** `apply` also puts right what another program
+  changed of the interface: an address, route, MTU, MAC address or
+  forwarding of the description that is gone or different. With the
+  description the interface holds, it does that alone. DNS servers are set
+  again only where the description changes them.
 - A wrong argument fails with `InvalidInput` on every system, before
   anything is asked of the system.
 - Give an address only one prefix length in a description. To change it,
@@ -43,6 +48,21 @@ one, doing only what differs.
 - A description holds up to 1,024 addresses and 1,024 routes. Once either
   limit is exceeded, build a new description: the crate refuses the whole
   change, even after a later removal.
+
+### Closing
+
+`close` and dropping the interface take the same things back. `close` also
+works while other threads hold it, and returns once the system has the
+interface no longer. It waits at most 3 s for that, then fails with
+`TimedOut`, and another call tries again.
+
+- **On Linux**, a process that gave up `CAP_NET_ADMIN` cannot remove the
+  interface. It goes when the last holder of the device lets go, so `close`
+  times out while a read waits or another process holds the descriptor.
+- **A device handed on.** An engine in another process loses the interface
+  too, and its reads fail.
+- **An app's tunnel** on iOS, or in a Network Extension on macOS, stays the
+  provider's, with its settings cleared.
 
 ### Routes added beside the description
 
@@ -72,6 +92,8 @@ removes what a run that was killed left behind.
 - That call first removes everything an earlier run left under the tag, not
   only what the call names. If it then fails, or finds nothing to do, it has
   still taken the tag.
+- `Tag::clean_up` takes the tag and removes what is under it, and does
+  nothing else. It does not say whether there was anything to remove.
 - On Windows the resolvers a killed run left outlast a restart of the
   machine, and without a tag nothing removes them.
 
@@ -138,6 +160,31 @@ The program gives one of each. Each system holds the order its own way:
 - **Android and iOS**: a tunnel takes all its routes over the system's,
   and Nethertun holds a route in reserve out of it while the system has
   its own.
+
+### Networks of the interface's addresses
+
+The system makes a route to the network of each address, and its own rules
+order that route among others. `Config::with_network_preference` has
+Nethertun make it, with a preference, in the order above.
+
+- Each such route counts towards the 1,024 of a description.
+- A route of the description to the same destination, without a gateway,
+  table or scope, takes its place.
+- IPv6 link-local networks, and addresses alone in their network such as a
+  `/32`, are left as they are.
+- **Without a preference**, on macOS, the first interface in an IPv4 network
+  has the route to it, and a second one in the same network has none.
+
+### Routing rules on Linux
+
+For the order of routes, Nethertun adds routing rules of its own, all with
+priorities from 29000 to 30292. A program can place its own rules around that
+range:
+
+- **A rule below 29000** is looked at first. A default route in its table takes
+  every packet before Nethertun's routes are seen.
+- **A rule above 30292** is looked at after Nethertun's preferred and scoped
+  routes, and before the system's main table where it is below 32766.
 
 ### Routes of several programs
 
@@ -369,6 +416,8 @@ advertisement or none of it.
 - A change that fails puts back a route it withdrew as the advertisements
   written since left it: with the lifetime the last of them gave it, or
   not at all where the last withdrew it.
+- The routes come before the system's own to the same destination, unless
+  `Config::with_advertised_preference` says otherwise.
 - To take over a learned route, put it in the description. A separate
   `route::add` for it fails with `Refused`.
 - Processing an advertisement changes the system's routes synchronously,
@@ -492,6 +541,13 @@ addresses, and carries IPv4 and IPv6.
 
 `TapMode` chooses. By default a TAP interface is native where the system
 has one and emulated elsewhere, and `Tap::mode` says which it got.
+
+**A native one on Linux** answers ARP for its own addresses alone, and asks
+from them alone. By default Linux answers on any interface for the addresses
+of all, which would tell the TAP interface's network of the machine's other
+addresses. Nethertun sets `arp_ignore` to 1 and `arp_announce` to 2 for the
+interface. Where `/proc/sys` is read-only, as in an ordinary container, the
+interface is made all the same, and keeps the kernel's settings.
 
 The emulator finds a packet's next hop by its destination alone, so a
 route in a table of its own, or scoped, fails with `Unsupported` through
@@ -742,6 +798,10 @@ that drops takes its settings from the provider.
 - **Loaded code.** Nethertun follows the system's networks through a
   callback, a small class it writes and loads in memory, which an app
   store's review of loaded code may ask about.
+- **Addresses.** Android sends from the tunnel's first address of an IP
+  version, whichever network a packet goes to. With
+  `Config::with_network_preference`, the system shows an address as alone in
+  its network, such as `10.7.0.1/32`.
 - **Changes.** A change of the tunnel's settings establishes it anew, as
   another interface beneath the same device. `Tun::name` and
   `Tun::index` give the interface it has now. A socket that
@@ -773,7 +833,8 @@ conditions above:
   drops below 1280. While the interface holds any, `apply` refuses such
   a change.
 - **Reserve routes in an app's tunnel.** A route cannot wait in reserve
-  to the network of an address of the tunnel.
+  to the network of an address of the tunnel, unless
+  `Config::with_network_preference` gives the networks that preference.
 - **Two Android tunnels.** One that asks for resolvers while another
   holds a set is refused before the other is taken down.
 - **A device handed on.** On Linux, a description changed after its

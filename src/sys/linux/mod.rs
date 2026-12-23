@@ -127,6 +127,7 @@ pub(crate) fn supported(capability: Capability) -> bool {
         | Capability::SetRoutes
         | Capability::RouteAllTraffic
         | Capability::UpdateWhileRunning
+        | Capability::CloseInterface
         | Capability::PreferRoutes
         | Capability::ReserveRoutes
         | Capability::PreferNetworks
@@ -177,6 +178,7 @@ pub(crate) fn supported(capability: Capability) -> bool {
         | Capability::SetRoutes
         | Capability::RouteAllTraffic
         | Capability::UpdateWhileRunning
+        | Capability::CloseInterface
         | Capability::PreferRoutes
         | Capability::ReserveRoutes
         | Capability::PreferNetworks
@@ -2004,6 +2006,18 @@ impl Device {
         self.file.as_fd()
     }
 
+    /// Lets go of the kernel's device while this one still lives. On Linux
+    /// [`Interface::let_go`] has taken the interface, which leaves the
+    /// descriptor without one; where the process may no longer do that, and
+    /// on Android always, the interface goes with its last descriptor.
+    pub(crate) fn close(&self, _borrowed: bool) -> io::Result<()> {
+        #[cfg(target_os = "linux")]
+        if self.relay || tun_flags(&self.file).is_err() {
+            return Ok(());
+        }
+        crate::sys::wait::replace(self.file.as_raw_fd())
+    }
+
     /// Returns the descriptor to hand on, of the one form Linux has.
     #[expect(
         clippy::unnecessary_wraps,
@@ -2184,6 +2198,9 @@ pub(crate) struct Interface {
     /// one an administrator added, is another's, and so is one the crate
     /// never reached.
     made: Mutex<Vec<Prefix>>,
+    /// Whether the interface was taken back already.
+    #[cfg(target_os = "linux")]
+    gone: std::sync::atomic::AtomicBool,
     /// The `VpnService` tunnel the interface is, on Android.
     #[cfg(target_os = "android")]
     handed: Option<android::Tunnel>,
@@ -2206,11 +2223,24 @@ pub(crate) struct Interface {
 #[cfg(target_os = "linux")]
 impl Drop for Interface {
     fn drop(&mut self) {
-        let Some(netlink) = &mut self.netlink else {
+        self.let_go();
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Interface {
+    /// Takes the interface back, with its resolvers, once: a later
+    /// interface may get its name. Each read that waits on its device ends
+    /// as the interface goes.
+    pub(crate) fn let_go(&self) {
+        if self.gone.swap(true, std::sync::atomic::Ordering::AcqRel) {
+            return;
+        }
+        let Some(netlink) = &self.netlink else {
             return;
         };
-        let netlink = netlink
-            .get_mut()
+        let mut netlink = netlink
+            .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let _ = resolvconf::release(self.index, &self.name, || netlink.names());
         if netlink.is_tun(self.index, &self.name).unwrap_or(false)
@@ -2271,6 +2301,8 @@ impl Interface {
             netlink: Some(Mutex::new(Netlink::open()?)),
             advertisements: Mutex::new(None),
             made: Mutex::new(Vec::new()),
+            #[cfg(target_os = "linux")]
+            gone: std::sync::atomic::AtomicBool::new(false),
             #[cfg(target_os = "android")]
             handed: None,
         })
@@ -2415,6 +2447,11 @@ impl Interface {
             t.close();
         }
     }
+
+    /// Nothing is left to take back: the tunnel goes with its descriptor.
+    #[cfg(target_os = "android")]
+    #[expect(clippy::unused_self, reason = "the same signature as Linux")]
+    pub(crate) fn let_go(&self) {}
 
     /// Each change of the kernel's took effect as it was made; a
     /// `VpnService` tunnel is established anew.

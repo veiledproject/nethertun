@@ -243,6 +243,11 @@ const ROWS: &[(&str, &str, Option<[Cell; 5]>)] = &[
         Some([Y, Y, Y, Y, Y]),
     ),
     (
+        "Close an interface while other threads use it",
+        "CloseInterface",
+        Some([Y, Y, Y, Y, Y]),
+    ),
+    (
         "Keep a connection outside the tunnel",
         "ProtectSocket",
         Some([y("protect"), y("macprotect"), y("protect"), Y, Y]),

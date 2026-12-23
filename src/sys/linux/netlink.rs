@@ -3605,4 +3605,28 @@ mod tests {
             let _ = rule_of(&mutate(&mut rng, &body));
         }
     }
+
+    #[test]
+    fn a_routes_source_is_the_interfaces_first_address_in_its_network() {
+        let row = |index, a| (RTM_NEWADDR, address_body(index, prefix(a)));
+        let rows = [
+            row(4, "10.7.1.9/24"),
+            row(3, "10.7.0.5/24"),
+            row(3, "2001:db8::5/64"),
+            row(3, "10.7.1.5/24"),
+            row(3, "10.7.1.6/24"),
+        ];
+        let of = |net| source_in(&rows, 3, prefix(net));
+        assert_eq!(of("10.7.1.0/24"), Some(prefix("10.7.1.5/24")));
+        // Another length is another network, and IPv6 chooses for itself.
+        assert_eq!(of("10.7.0.0/16"), None);
+        assert_eq!(of("2001:db8::/64"), None);
+        for n in 0..rows[3].1.len() {
+            let _ = source_in(
+                &[(RTM_NEWADDR, rows[3].1[..n].to_vec())],
+                3,
+                prefix("10.7.1.0/24"),
+            );
+        }
+    }
 }

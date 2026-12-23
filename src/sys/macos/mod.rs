@@ -121,6 +121,7 @@ fn supported_in(capability: Capability, tunnel: bool) -> bool {
         | Capability::SetRoutes
         | Capability::RouteAllTraffic
         | Capability::UpdateWhileRunning
+        | Capability::CloseInterface
         | Capability::PreferRoutes
         | Capability::ReserveRoutes
         | Capability::PreferNetworks
@@ -290,7 +291,7 @@ pub(crate) fn create(
                 }
             })?;
             let tap = Tap { ethernet, tag };
-            let name = tap.ethernet.name().to_string();
+            let name = tap.ethernet.name();
             let index = index(&name)?;
             Ok((Device::Ethernet(tap), name, index))
         }
@@ -3240,9 +3241,19 @@ pub(crate) struct Tap {
 /// pair the process could not destroy stays for the next run.
 impl Drop for Tap {
     fn drop(&mut self) {
-        if self.ethernet.destroy() && self.tag != UNTAGGED {
+        self.end();
+    }
+}
+
+impl Tap {
+    /// Destroys the pair, with its line in the ledger, and returns whether
+    /// it is gone. The kernel ends every read of its BPF device.
+    fn end(&self) -> bool {
+        let gone = self.ethernet.destroy();
+        if gone && self.tag != UNTAGGED {
             let _ = ledger::remove(self.tag, &self.ethernet.line());
         }
+        gone
     }
 }
 
@@ -3279,6 +3290,22 @@ impl Device {
             Device::Utun(u) => u.readable(timeout),
             Device::Ethernet(tap) => tap.ethernet.bpf().readable(timeout),
             Device::Relay(r) => crate::sys::wait::readable(r.as_raw_fd(), timeout),
+        }
+    }
+
+    /// Takes the interface back while the device still lives, and ends
+    /// every read that waits on it.
+    pub(crate) fn close(&self, borrowed: bool) -> io::Result<()> {
+        match self {
+            Device::Utun(u) => u.close(borrowed),
+            Device::Ethernet(tap) => {
+                if tap.end() {
+                    Ok(())
+                } else {
+                    Err(io::Error::other("the feth pair could not be destroyed"))
+                }
+            }
+            Device::Relay(_) => Ok(()),
         }
     }
 
@@ -3356,6 +3383,13 @@ impl Interface {
     pub(crate) fn close(&self) {
         if let Interface::Tunnel(t) = self {
             t.close();
+        }
+    }
+
+    /// Takes back what the crate keeps of an interface it made, once.
+    pub(crate) fn let_go(&self) {
+        if let Interface::Kernel(k) = self {
+            k.let_go();
         }
     }
 
@@ -3547,12 +3581,20 @@ pub(crate) struct Kernel {
     /// Whether this is the interface of a description, whose entries of
     /// resolvers go when it drops, rather than any interface of the
     /// system's looked up to change.
-    made: bool,
+    made: std::sync::atomic::AtomicBool,
 }
 
 impl Drop for Kernel {
     fn drop(&mut self) {
-        if self.made {
+        self.let_go();
+    }
+}
+
+impl Kernel {
+    /// Forgets the interface's networks without a route and takes its
+    /// resolvers back, once: a later interface may get its index.
+    fn let_go(&self) {
+        if self.made.swap(false, std::sync::atomic::Ordering::AcqRel) {
             let index = u16::try_from(self.index).unwrap_or(0);
             BARE.lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -3573,7 +3615,7 @@ impl Kernel {
             index,
             ethernet: peer.is_some(),
             peer,
-            made: true,
+            made: std::sync::atomic::AtomicBool::new(true),
         }
     }
 
@@ -3598,7 +3640,7 @@ impl Kernel {
             name: found.name,
             index,
             peer: None,
-            made: false,
+            made: std::sync::atomic::AtomicBool::new(false),
         })
     }
 

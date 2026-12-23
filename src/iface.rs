@@ -2,7 +2,7 @@
 //! its description, changing it, and checking that the system holds what
 //! was asked.
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::advert::Withdrawn;
@@ -51,18 +51,38 @@ impl std::ops::Deref for Owned {
     }
 }
 
-#[cfg(windows)]
-impl Drop for Owned {
-    fn drop(&mut self) {
+impl Owned {
+    /// Closes the interface and `device`, its device, as [`crate::Tun::close`]
+    /// says.
+    pub(crate) fn close(&self, device: &Device) -> Result<()> {
+        // Before anything waits: a reader's waker may call back into the
+        // crate, and a change in progress ends sooner.
+        device.closing();
+        #[cfg(windows)]
+        self.unlist();
+        self.interface.close(device)
+    }
+
+    /// Takes the interface from those [`again`] finds, and has a wait of a
+    /// thread it runs on end.
+    #[cfg(windows)]
+    fn unlist(&self) {
         let mine = Arc::downgrade(&self.interface);
         OWNED
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .retain(|i| !i.ptr_eq(&mine));
+        self.interface.sys.closing();
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Owned {
+    fn drop(&mut self) {
+        self.unlist();
         // The interface goes as this returns, not later with the thread,
         // which takes it from the list alone. Each wait of the thread's is
         // bounded.
-        self.interface.sys.closing();
         while Arc::strong_count(&self.interface) > 1 {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
@@ -140,6 +160,10 @@ pub(crate) struct Interface {
     /// The routes in reserve of a tunnel the system hands an app, which
     /// takes every route of its own over the system's.
     reserve: Option<Arc<crate::reserve::Reserve>>,
+    /// Whether what the crate keeps of the interface went.
+    retired: AtomicBool,
+    /// Whether the program closed the interface, and it is gone.
+    closed: AtomicBool,
 }
 
 /// Returns how the crate holds the routes in reserve of a tunnel the
@@ -491,17 +515,85 @@ pub(crate) fn tag_of(config: &Config) -> u8 {
 /// the same names coming in their place.
 impl Drop for Interface {
     fn drop(&mut self) {
+        self.retire();
+    }
+}
+
+/// How long a closed interface has to go from the system.
+const AWAY: std::time::Duration = std::time::Duration::from_secs(3);
+
+impl Interface {
+    /// Closes the interface and `device`, its device, and waits until the
+    /// system has it no longer. After a failure a later call goes on with
+    /// what is left.
+    fn close(&self, device: &Device) -> Result<()> {
+        // A change in progress ends first, and a later one finds the
+        // interface closed.
+        let _applying = self
+            .applying
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.closed.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        self.retire();
+        self.sys.let_go();
+        device
+            .close()
+            .map_err(|e| Error::system(format!("{}: closing the interface", self.name()), e))?;
+        // A packet tunnel's interface is its provider's, and stays.
+        if self.system.is_none() || cfg!(target_os = "android") {
+            self.away()?;
+        }
+        self.closed.store(true, Ordering::Release);
+        Ok(())
+    }
+
+    /// Waits until the system has the interface no longer.
+    fn away(&self) -> Result<()> {
+        let (name, index) = (self.name(), self.index());
+        let end = std::time::Instant::now() + AWAY;
+        loop {
+            // Linux numbers the interfaces of each network namespace anew.
+            let there = crate::system::interfaces()?
+                .iter()
+                .any(|i| i.index == index && (!cfg!(target_os = "linux") || i.name == name));
+            if !there {
+                return Ok(());
+            }
+            if std::time::Instant::now() >= end {
+                return Err(Error::new(
+                    ErrorKind::TimedOut,
+                    format!("{name}: the system still has the closed interface"),
+                ));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    /// Fails with [`ErrorKind::Stopped`] where the program closed the
+    /// interface.
+    fn open(&self) -> Result<()> {
+        if self.retired.load(Ordering::Acquire) {
+            return Err(crate::device::stopped());
+        }
+        Ok(())
+    }
+
+    /// Takes back the interface's routes and resolvers, and everything else
+    /// the crate keeps of it, once: another interface may get its index
+    /// later.
+    fn retire(&self) {
+        if self.retired.swap(true, Ordering::AcqRel) {
+            return;
+        }
         // The threads that move a tunnel's routes hold its settings past
         // the interface: they change nothing once it goes, before its
         // device closes, and a packet tunnel's provider is told to clear
         // the settings the interface gave it.
         #[cfg(any(target_os = "android", target_os = "ios", target_os = "macos"))]
         self.sys.close();
-        let config = self
-            .config
-            .get_mut()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
+        let config = self.config();
         // No route is taken from an advertisement from here on, and a change
         // of one in progress ends first: before the resolvers' lock below,
         // which that change may take through `route::present`. The routes
@@ -733,6 +825,8 @@ impl Interface {
             mtus,
             advertised,
             reserve,
+            retired: AtomicBool::new(false),
+            closed: AtomicBool::new(false),
         };
         // Dropping the device on failure takes the interface, and the
         // routes through it, with it.
@@ -749,6 +843,10 @@ impl Interface {
             .applying
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // One the program closed meanwhile is given nothing.
+        if self.retired.load(Ordering::Acquire) {
+            return Ok(());
+        }
         let mut held = self.config();
         let own = tag_of(&held);
         // Not a route the program removed, or took under another tag, since.
@@ -800,6 +898,7 @@ impl Interface {
             .applying
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.open()?;
         #[cfg(target_os = "linux")]
         here()?;
         let current = self.config();
@@ -1204,6 +1303,7 @@ impl Interface {
     /// Returns whether the system forwards packets of either version
     /// between the interface and others.
     pub(crate) fn forwarding(&self) -> Result<crate::Forwarding> {
+        self.open()?;
         let (ipv4, ipv6) = self.sys.forwarding().map_err(|e| {
             Error::system(
                 format!("{}: reading whether the system forwards", self.name()),
@@ -1216,6 +1316,7 @@ impl Interface {
     /// Returns whether the system takes IPv4 redirects on the interface
     /// whatever its own setting says.
     pub(crate) fn accepts_redirects(&self) -> Result<bool> {
+        self.open()?;
         self.sys.accepts_redirects().map_err(|e| {
             Error::system(
                 format!("{}: reading whether redirects are taken", self.name()),
@@ -1230,6 +1331,7 @@ impl Interface {
     /// version that leaves by another interface, as the system would route
     /// it without this one.
     pub(crate) fn protect(&self, socket: i64) -> Result<()> {
+        self.open()?;
         let what = || format!("{}: keeping a socket out", self.name());
         if self.system.is_some() {
             return self
@@ -1264,6 +1366,7 @@ impl Interface {
     /// Returns the MAC of a TAP interface: the emulator's for an emulated
     /// one, and what the system holds for a native one.
     pub(crate) fn mac(&self) -> Result<[u8; 6]> {
+        self.open()?;
         if let Some(e) = &self.emulator {
             return Ok(e
                 .lock()
@@ -2695,6 +2798,8 @@ mod tests {
             mtus: Some(mtus),
             advertised,
             reserve,
+            retired: AtomicBool::new(false),
+            closed: AtomicBool::new(false),
         }
     }
 

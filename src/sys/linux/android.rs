@@ -556,7 +556,7 @@ pub(crate) fn establish(
         *active = None;
     }
     let fd = result?;
-    if let Err(e) = await_routed(vm, service, fd, &settings.addresses, before.as_ref()) {
+    if let Err(e) = await_routed(vm, service, fd, &settings.lone_addresses(), before.as_ref()) {
         // SAFETY: `fd` is the tunnel's descriptor, which this function
         // owns until it returns, and is closed once.
         unsafe { close(fd) };
@@ -681,7 +681,7 @@ fn build(
         let mtu = i32::try_from(mtu).unwrap_or(i32::MAX);
         call("setMtu", returns("I"), &[Value { int: mtu }])?;
     }
-    for a in &settings.addresses {
+    for a in &settings.lone_addresses() {
         with_text("addAddress", &a.address().to_string(), Some(a.prefix_len()))?;
     }
     let routed = settings.routed();
@@ -1236,7 +1236,7 @@ impl Tunnel {
         if *established == s && self.live.load(Ordering::Acquire) {
             return Ok(());
         }
-        let addresses = s.addresses.clone();
+        let addresses = s.lone_addresses();
         self.renew(&mut established, s)?;
         // The old tunnel's interface was there until now, so the new one has
         // another name.
@@ -1279,7 +1279,7 @@ impl Tunnel {
         let mut next = established.clone();
         change(&mut next);
         if next != *established || !self.live.load(Ordering::Acquire) {
-            let addresses = next.addresses.clone();
+            let addresses = next.lone_addresses();
             self.renew(&mut established, next)?;
             // The tunnel holds the route from here, whether or not the
             // system says in time that it routes into it: a failure told

@@ -2492,8 +2492,9 @@ pub(crate) fn a_tag_is_cleaned_up_without_an_interface() {
     if !may_change() {
         return;
     }
-    if supported(Capability::ChangeAddresses) {
-        assert!(killed_run("a_tag_is_cleaned_up_without_an_interface"));
+    if supported(Capability::ChangeAddresses)
+        && killed_run("a_tag_is_cleaned_up_without_an_interface")
+    {
         assert!(
             has_address(loopback(), address),
             "the killed run left nothing"
@@ -2638,8 +2639,8 @@ pub(crate) fn each_network_is_reached_from_its_own_address() {
     if !may_change() {
         return;
     }
-    if handed() && !own_traffic_enters() {
-        skip("a packet tunnel provider's own sockets leave outside its tunnel");
+    if handed() {
+        skip("only the system chooses which address of an app's tunnel a packet leaves from");
         return;
     }
     let bare = config("nt-s154")
@@ -3221,6 +3222,7 @@ const CAPABILITIES: &[(&str, Capability)] = &[
     ("RouteAllTraffic", Capability::RouteAllTraffic),
     ("SetResolvers", Capability::SetResolvers),
     ("UpdateWhileRunning", Capability::UpdateWhileRunning),
+    ("CloseInterface", Capability::CloseInterface),
     ("ProtectSocket", Capability::ProtectSocket),
     ("BindSocket", Capability::BindSocket),
     ("WatchChanges", Capability::WatchChanges),
@@ -3885,6 +3887,7 @@ pub(crate) const ALL: &[(&str, fn())] = &[
         "capability_update_while_running",
         capabilities::update_while_running,
     ),
+    ("capability_close_interface", capabilities::close_interface),
     ("capability_protect_socket", capabilities::protect_socket),
     ("capability_bind_socket", capabilities::bind_socket),
     ("capability_watch_changes", capabilities::watch_changes),

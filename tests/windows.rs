@@ -1733,9 +1733,63 @@ fn a_reserve_route_does_not_stand_in_for_a_missing_plain_route() {
             .with_route(last);
         let tun = Tun::create(&config).unwrap();
         route::remove(tun.index(), &plain, None).unwrap();
-        let err = tun.apply(&config).unwrap_err();
-        assert_eq!(err.kind(), ErrorKind::Mismatch, "{err}");
+        let direct = || {
+            route::list().unwrap().iter().any(|r| {
+                r.index == tun.index()
+                    && r.route.destination() == plain.destination()
+                    && r.route.gateway().is_none()
+            })
+        };
+        assert!(!direct());
+        // The change sees it missing, and gives it again.
+        tun.apply(&config).unwrap();
+        assert!(direct());
     }
+}
+
+/// Windows says that a direct route is there where only one through a
+/// gateway is.
+#[test]
+#[ignore = "needs an administrator, and wintun.dll beside the test"]
+fn a_direct_route_is_added_after_one_through_a_gateway() {
+    use nethertun::Route;
+    if !as_admin() {
+        return;
+    }
+    let tun =
+        Tun::create(&Config::new("nt-dir9").with_address("10.86.0.5/24".parse().unwrap())).unwrap();
+    let index = tun.index();
+    let direct = Route::new("10.77.0.0/16".parse().unwrap());
+    let via = direct.with_gateway("10.86.0.1".parse().unwrap()).reserve();
+    let there = || {
+        let mut all: Vec<_> = route::list()
+            .unwrap()
+            .into_iter()
+            .filter(|r| r.index == index && r.route.destination() == direct.destination())
+            .map(|r| (r.route.gateway(), r.route.preference()))
+            .collect();
+        all.sort_by_key(|(g, _)| *g);
+        all
+    };
+    route::add(index, &via, None).unwrap();
+    route::add(index, &direct, None).unwrap();
+    assert_eq!(
+        there(),
+        [(None, None), (via.gateway(), via.preference())],
+        "one of the two is missing"
+    );
+    route::remove(index, &direct, None).unwrap();
+    route::remove(index, &via, None).unwrap();
+    assert_eq!(there(), []);
+    // Another program's route in the way stays, and the addition says so.
+    outside(&format!(
+        "New-NetRoute -DestinationPrefix 10.77.0.0/16 -InterfaceIndex {index} -NextHop 10.86.0.1 -RouteMetric 50 -PolicyStore ActiveStore | Out-Null"
+    ));
+    let e = route::add(index, &direct, None).unwrap_err();
+    assert_eq!(e.kind(), ErrorKind::Refused, "{e}");
+    let left = there();
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert_eq!(left[0].0, via.gateway());
 }
 
 #[test]
@@ -1758,9 +1812,23 @@ fn undo_keeps_a_separately_set_route_mtu() {
     route::remove(index, &b, None).unwrap();
     let held = || route_to(index, "10.77.0.0/16").unwrap().route.mtu();
     assert_eq!(held(), Some(1280));
-    let err = tun.apply(&config.without_route(a)).unwrap_err();
-    assert_eq!(err.kind(), ErrorKind::Mismatch, "{err}");
+    // A route in reserve that no metric puts last fails the change after
+    // it took the first one.
+    let other = Tun::create(&Config::new("nt-undo7").with_address("10.87.0.5/24".parse().unwrap()))
+        .unwrap();
+    outside(&format!(
+        "Set-NetIPInterface -InterfaceIndex {} -AddressFamily IPv4 -InterfaceMetric 25; New-NetRoute -DestinationPrefix 10.79.0.0/16 -InterfaceIndex {} -RouteMetric 9499 -PolicyStore ActiveStore | Out-Null",
+        other.index(),
+        other.index()
+    ));
+    let refused = Route::new("10.79.0.0/16".parse().unwrap()).reserve();
+    let err = tun
+        .apply(&config.without_route(a).with_route(refused))
+        .unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::Refused, "{err}");
     assert_eq!(held(), Some(1280));
+    // What was gone before the change is not the change's to bring back.
+    assert!(route_to(index, "10.78.0.0/16").is_none());
 }
 
 #[test]

@@ -1091,4 +1091,32 @@ mod tests {
             let _ = mask_len(&m, rng.below(2) == 0);
         }
     }
+
+    #[test]
+    fn a_source_is_the_last_address_of_a_message() {
+        let dst: Prefix = "10.7.1.0/24".parse().unwrap();
+        let source: IpAddr = "10.7.1.5".parse().unwrap();
+        let mut m = route_message(1, dst, Via::Link(7), 0, 1);
+        let before = m.clone();
+        set_source(&mut m, source);
+        let grown = round(sockaddr(source).len());
+        assert_eq!(m.len(), before.len() + grown);
+        assert_eq!(
+            usize::from(u16::from_ne_bytes([m[0], m[1]])),
+            m.len(),
+            "the length the kernel reads"
+        );
+        assert_eq!(
+            i32_at(&m, 12).unwrap(),
+            i32_at(&before, 12).unwrap() | RTA_IFA
+        );
+        assert_eq!(m[before.len()..][..16], sockaddr(source)[..16]);
+        // Named once, and a message cut short is left as it is.
+        let once = m.clone();
+        set_source(&mut m, source);
+        assert_eq!(m, once);
+        let mut cut = before[..14].to_vec();
+        set_source(&mut cut, source);
+        assert_eq!(cut, before[..14]);
+    }
 }

@@ -29,6 +29,10 @@ fn supported() -> Result<()> {
 /// - **What it passes over.** Where it suppresses a prefix length, it takes no
 ///   route of a prefix that short or shorter from the table.
 ///
+/// The crate's own rules, which order the routes of an interface, have
+/// priorities from 29000 to 30292. A rule of a lower priority whose table holds
+/// a default route takes every packet before those routes are seen.
+///
 /// # Examples
 ///
 /// The rules that send every packet but those of user 0 to table 100, while
