@@ -2411,6 +2411,423 @@ pub(crate) fn a_preferred_route_wins_and_a_reserve_waits_everywhere() {
     );
 }
 
+pub(crate) fn advertised_routes_wait_behind_the_systems() {
+    if !may_change() {
+        return;
+    }
+    let to: IpAddr = "2001:db8:63::9".parse().unwrap();
+    let net = "2001:db8:63::/48";
+    let bare = |n: u8| {
+        config(&format!("nt-s{n}"))
+            .with_address(prefix(n, 5))
+            .with_address(prefix6(n, 5))
+    };
+    let mine = bare(161)
+        .with_router_advertisements(RouterAdvertisements::RoutesOnly { shortest: 48 })
+        .with_advertised_preference(Preference::Reserve);
+    let advertise = |tun: &Tun, lifetime: u32| {
+        let option = route_option("2001:db8:63::", 48, lifetime);
+        tun.write(&advertisement(0, &option)).unwrap();
+    };
+    if handed() {
+        // The tunnel holds one while nothing else leads there.
+        let tun = Tun::create(&mine).unwrap();
+        advertise(&tun, 1800);
+        assert!(
+            settles(|| holds(tun.index(), net)),
+            "the route was not taken"
+        );
+        tun.apply(
+            &mine
+                .clone()
+                .with_route(Route::new("10.161.0.0/16".parse().unwrap())),
+        )
+        .unwrap();
+        assert!(
+            settles(|| holds(tun.index(), net)),
+            "a change took the route"
+        );
+        advertise(&tun, 0);
+        assert!(settles(|| !holds(tun.index(), net)), "the route stayed");
+        return;
+    }
+    let other = Tun::create(&bare(162).with_route(Route::new(net.parse().unwrap()))).unwrap();
+    let tun = Tun::create(&mine).unwrap();
+    let (theirs, ours) = (IpAddr::V6(at6(162, 5)), IpAddr::V6(at6(161, 5)));
+    advertise(&tun, 1800);
+    assert!(
+        settles(|| holds(tun.index(), net)),
+        "the route was not taken in"
+    );
+    assert!(leaves_from(to, theirs), "from {:?}", source_to(to));
+    // The preference changes for the routes taken before, too.
+    let first = mine
+        .clone()
+        .with_advertised_preference(Preference::Preferred);
+    tun.apply(&first).unwrap();
+    assert!(leaves_from(to, ours), "from {:?}", source_to(to));
+    tun.apply(&mine).unwrap();
+    assert!(leaves_from(to, theirs), "from {:?}", source_to(to));
+    drop(other);
+    assert!(leaves_from(to, ours), "from {:?}", source_to(to));
+    advertise(&tun, 0);
+    assert!(settles(|| !holds(tun.index(), net)), "the route stayed");
+}
+
+pub(crate) fn a_tag_is_cleaned_up_without_an_interface() {
+    let tag = Tag::new(214).unwrap();
+    let address: nethertun::Prefix = "100.80.158.5/32".parse().unwrap();
+    let loopback = || {
+        system::interfaces()
+            .unwrap()
+            .into_iter()
+            .find(|i| i.kind == system::InterfaceKind::Loopback)
+            .unwrap()
+            .index
+    };
+    if in_killed_run() {
+        system::add_address(loopback(), address, Some(tag)).unwrap();
+        leave();
+    }
+    if !may_change() {
+        return;
+    }
+    if supported(Capability::ChangeAddresses) {
+        assert!(killed_run("a_tag_is_cleaned_up_without_an_interface"));
+        assert!(
+            has_address(loopback(), address),
+            "the killed run left nothing"
+        );
+    }
+    tag.clean_up().unwrap();
+    assert!(!has_address(loopback(), address), "the address stayed");
+    // What this process holds under the tag since is not an earlier run's.
+    if supported(Capability::ChangeAddresses) {
+        system::add_address(loopback(), address, Some(tag)).unwrap();
+        tag.clean_up().unwrap();
+        assert!(has_address(loopback(), address), "the process's own went");
+        system::remove_address(loopback(), address, Some(tag)).unwrap();
+    }
+}
+
+/// An interface of either kind, for a scenario that is the same for both.
+enum Either {
+    Tun(Tun),
+    Tap(Tap),
+}
+
+impl Either {
+    fn create(tap: bool, config: &Config) -> nethertun::Result<Either> {
+        if tap {
+            Tap::create(config).map(Either::Tap)
+        } else {
+            Tun::create(config).map(Either::Tun)
+        }
+    }
+
+    fn name(&self) -> String {
+        match self {
+            Either::Tun(t) => t.name(),
+            Either::Tap(t) => t.name(),
+        }
+    }
+
+    fn config(&self) -> Config {
+        match self {
+            Either::Tun(t) => t.config(),
+            Either::Tap(t) => t.config(),
+        }
+    }
+
+    fn apply(&self, config: &Config) -> nethertun::Result<()> {
+        match self {
+            Either::Tun(t) => t.apply(config),
+            Either::Tap(t) => t.apply(config),
+        }
+    }
+}
+
+/// Returns the address a socket bound to nothing would send to `to` from,
+/// where a route leads there.
+fn source_to(to: IpAddr) -> Option<IpAddr> {
+    let socket = UdpSocket::bind(if to.is_ipv6() { "[::]:0" } else { "0.0.0.0:0" }).unwrap();
+    socket.connect((to, 5000)).ok()?;
+    Some(socket.local_addr().unwrap().ip())
+}
+
+/// Waits until a socket bound to nothing would send to `to` from `from`,
+/// which tells through which interface it leaves.
+fn leaves_from(to: IpAddr, from: IpAddr) -> bool {
+    settles(|| source_to(to) == Some(from))
+}
+
+pub(crate) fn a_network_waits_behind_another_interfaces() {
+    if !may_change() {
+        return;
+    }
+    if handed() {
+        skip("an app holds one tunnel: the capability's own test has it beside the device's");
+        return;
+    }
+    for tap in [false, true] {
+        // The two are in one network of each version, by their hosts 5 and 6.
+        let theirs = |n: &str| {
+            config(n)
+                .with_address(prefix(151, 5))
+                .with_address(prefix6(151, 5))
+        };
+        let ours = config("nt-s151")
+            .with_address(prefix(151, 6))
+            .with_address(prefix6(151, 6))
+            .with_network_preference(Preference::Reserve);
+        let to = [ip(at(151, 9)), IpAddr::V6(at6(151, 9))];
+        let from = |h: u8| [ip(at(151, h)), IpAddr::V6(at6(151, u16::from(h)))];
+        let check = |h: u8, when: &str| {
+            for (to, from) in to.into_iter().zip(from(h)) {
+                assert!(
+                    leaves_from(to, from),
+                    "{when} (tap {tap}): {to} is reached from {:?}, not {from}: {:#?}",
+                    source_to(to),
+                    route::list()
+                        .unwrap()
+                        .into_iter()
+                        .filter(|r| r.route.destination().contains(to))
+                        .collect::<Vec<_>>()
+                );
+            }
+        };
+        // The other interface is there first.
+        let other = Either::create(tap, &theirs("nt-s152")).unwrap();
+        let own = Either::create(tap, &ours).unwrap();
+        check(5, "the machine's network was there first");
+        drop(other);
+        check(6, "the machine's network went");
+        // It comes after.
+        let other = Either::create(tap, &theirs("nt-s153")).unwrap();
+        check(5, "the machine's network came after");
+        // The preference changes while both run.
+        let preferred = own.config().with_network_preference(Preference::Preferred);
+        own.apply(&preferred).unwrap();
+        check(6, "the network is preferred");
+        own.apply(&ours).unwrap();
+        check(5, "the network is in reserve again");
+        assert_eq!(
+            own.config().routes(),
+            ours.routes(),
+            "{}'s description names routes the program did not give",
+            own.name()
+        );
+        // The interface in reserve goes first, and leaves the other whole.
+        drop(own);
+        check(5, "the interface in reserve went");
+        drop(other);
+        for net in [prefix(151, 5).network(), prefix6(151, 5).network()] {
+            assert!(
+                settles(|| !route::list()
+                    .unwrap()
+                    .iter()
+                    .any(|r| r.route.destination() == net)),
+                "a route to {net} stayed: {:?}",
+                route::list().unwrap()
+            );
+        }
+    }
+}
+
+pub(crate) fn each_network_is_reached_from_its_own_address() {
+    if !may_change() {
+        return;
+    }
+    if handed() && !own_traffic_enters() {
+        skip("a packet tunnel provider's own sockets leave outside its tunnel");
+        return;
+    }
+    let bare = config("nt-s154")
+        .with_address(prefix(154, 5))
+        .with_address(prefix(155, 5))
+        .with_address(prefix6(154, 5))
+        .with_address(prefix6(155, 5));
+    let check = |when: &str| {
+        for n in [154u8, 155] {
+            for (to, from) in [
+                (ip(at(n, 9)), ip(at(n, 5))),
+                (IpAddr::V6(at6(n, 9)), IpAddr::V6(at6(n, 5))),
+            ] {
+                assert!(
+                    leaves_from(to, from),
+                    "{when}: {to} is reached from {:?}, not {from}",
+                    source_to(to)
+                );
+            }
+        }
+    };
+    let tun = Tun::create(&bare).unwrap();
+    check("without a preference");
+    tun.apply(&bare.clone().with_network_preference(Preference::Reserve))
+        .unwrap();
+    check("in reserve");
+    tun.apply(&bare.with_network_preference(Preference::Preferred))
+        .unwrap();
+    check("preferred");
+}
+
+/// What another program does to an interface of the scenario's.
+#[derive(Clone, Copy, Debug)]
+enum Harm {
+    /// Switches it off and on again.
+    Restart,
+    /// Sets its MTU to 1300.
+    Mtu,
+    /// Takes its IPv4 address away.
+    Address(IpAddr),
+    /// Takes its route to a destination away.
+    Route(nethertun::Prefix),
+}
+
+/// Has a program of the system's do `harm` to interface `name`, and returns
+/// whether there is one for it.
+fn outside(name: &str, harm: Harm) -> bool {
+    let run = |line: &str| {
+        // The name of an interface on Windows may hold spaces.
+        let args: Vec<&str> = line
+            .split(' ')
+            .map(|a| if a == "NAME" { name } else { a })
+            .collect();
+        let done = std::process::Command::new(args[0])
+            .args(&args[1..])
+            .output()
+            .unwrap();
+        assert!(done.status.success(), "{line}: {done:?}");
+    };
+    if cfg!(target_os = "linux") {
+        match harm {
+            Harm::Restart => {
+                run("ip link set dev NAME down");
+                run("ip link set dev NAME up");
+            }
+            Harm::Mtu => run("ip link set dev NAME mtu 1300"),
+            Harm::Address(a) => run(&format!("ip address del {a}/24 dev NAME")),
+            Harm::Route(d) => run(&format!("ip route flush table all exact {d} dev NAME")),
+        }
+    } else if cfg!(target_os = "macos") {
+        match harm {
+            Harm::Restart => {
+                run("/sbin/ifconfig NAME down");
+                run("/sbin/ifconfig NAME up");
+            }
+            Harm::Mtu => run("/sbin/ifconfig NAME mtu 1300"),
+            Harm::Address(a) => run(&format!("/sbin/ifconfig NAME inet {a} -alias")),
+            Harm::Route(d) => run(&format!("/sbin/route -n delete -net {d} -interface NAME")),
+        }
+    } else if cfg!(windows) {
+        match harm {
+            // Wintun's adapter ends its session with this.
+            Harm::Restart => return false,
+            Harm::Mtu => {
+                run("netsh interface ipv4 set subinterface NAME mtu=1300 store=active");
+            }
+            Harm::Address(a) => run(&format!(
+                "netsh interface ipv4 delete address NAME addr={a} store=active"
+            )),
+            Harm::Route(d) => run(&format!(
+                "netsh interface ipv4 delete route {d} NAME store=active"
+            )),
+        }
+    } else {
+        return false;
+    }
+    true
+}
+
+pub(crate) fn an_interface_changed_from_outside_is_put_right_by_apply() {
+    if !may_change() {
+        return;
+    }
+    if handed() {
+        skip("only the system changes the tunnel of an app");
+        return;
+    }
+    let to: nethertun::Prefix = "10.156.0.0/16".parse().unwrap();
+    let to6: nethertun::Prefix = "fd00:156::/48".parse().unwrap();
+    for (tap, preference) in [
+        (false, None),
+        (true, None),
+        (false, Some(Preference::Reserve)),
+        (true, Some(Preference::Reserve)),
+    ] {
+        let mut asked = config("nt-s156")
+            .with_mtu(1400)
+            .with_address(prefix(156, 5))
+            .with_address(prefix6(156, 5))
+            .with_route(Route::new(to))
+            .with_route(Route::new(to6));
+        if let Some(p) = preference {
+            asked = asked.with_network_preference(p);
+        }
+        let own = Either::create(tap, &asked).unwrap();
+        let whole = |after: Harm| {
+            let index = system::interfaces()
+                .unwrap()
+                .into_iter()
+                .find(|i| i.name == own.name())
+                .unwrap()
+                .index;
+            assert_eq!(system_mtu(index), 1400, "the MTU after {after:?}");
+            for a in [prefix(156, 5), prefix6(156, 5)] {
+                assert!(has_address(index, a), "no {a} after {after:?}");
+            }
+            for (to, from) in [
+                (ip([10, 156, 0, 9]), ip(at(156, 5))),
+                (ip(at(156, 9)), ip(at(156, 5))),
+                (
+                    IpAddr::V6("fd00:156::9".parse().unwrap()),
+                    IpAddr::V6(at6(156, 5)),
+                ),
+                (IpAddr::V6(at6(156, 9)), IpAddr::V6(at6(156, 5))),
+            ] {
+                assert!(
+                    leaves_from(to, from),
+                    "after {after:?} (tap {tap}, {preference:?}) {to} is reached from {:?}: {:?}",
+                    source_to(to),
+                    route::list().unwrap()
+                );
+            }
+        };
+        for harm in [
+            Harm::Restart,
+            Harm::Mtu,
+            Harm::Address(ip(at(156, 5))),
+            Harm::Route(to),
+        ] {
+            whole(harm);
+            if !outside(&own.name(), harm) {
+                skip_part("switching an adapter off, which ends the program's session with it");
+                continue;
+            }
+            own.apply(&asked)
+                .unwrap_or_else(|e| panic!("after {harm:?} (tap {tap}, {preference:?}): {e}"));
+            whole(harm);
+            // A change of something else puts right what was lost, too.
+            assert!(outside(&own.name(), harm));
+            let more = asked.clone().with_address(prefix(157, 5));
+            own.apply(&more).unwrap_or_else(|e| {
+                panic!("a change after {harm:?} (tap {tap}, {preference:?}): {e}")
+            });
+            whole(harm);
+            own.apply(&asked).unwrap();
+        }
+    }
+}
+
+fn system_mtu(index: u32) -> u32 {
+    system::interfaces()
+        .unwrap()
+        .into_iter()
+        .find(|i| i.index == index)
+        .unwrap()
+        .mtu
+}
+
 pub(crate) fn a_route_without_a_preference_is_taken_over_the_systems() {
     if !may_change() {
         return;
@@ -2810,6 +3227,7 @@ const CAPABILITIES: &[(&str, Capability)] = &[
     ("CleanUpAfterCrash", Capability::CleanUpAfterCrash),
     ("PreferRoutes", Capability::PreferRoutes),
     ("ReserveRoutes", Capability::ReserveRoutes),
+    ("PreferNetworks", Capability::PreferNetworks),
     ("ScopeRoutes", Capability::ScopeRoutes),
     ("PreferResolvers", Capability::PreferResolvers),
     ("SetRouteMtus", Capability::SetRouteMtus),
@@ -3476,6 +3894,7 @@ pub(crate) const ALL: &[(&str, fn())] = &[
     ),
     ("capability_prefer_routes", capabilities::prefer_routes),
     ("capability_reserve_routes", capabilities::reserve_routes),
+    ("capability_prefer_networks", capabilities::prefer_networks),
     ("capability_scope_routes", capabilities::scope_routes),
     (
         "capability_prefer_resolvers",
@@ -3634,6 +4053,26 @@ pub(crate) const ALL: &[(&str, fn())] = &[
     (
         "a_preferred_route_wins_and_a_reserve_waits_everywhere",
         a_preferred_route_wins_and_a_reserve_waits_everywhere,
+    ),
+    (
+        "an_interface_changed_from_outside_is_put_right_by_apply",
+        an_interface_changed_from_outside_is_put_right_by_apply,
+    ),
+    (
+        "advertised_routes_wait_behind_the_systems",
+        advertised_routes_wait_behind_the_systems,
+    ),
+    (
+        "a_tag_is_cleaned_up_without_an_interface",
+        a_tag_is_cleaned_up_without_an_interface,
+    ),
+    (
+        "a_network_waits_behind_another_interfaces",
+        a_network_waits_behind_another_interfaces,
+    ),
+    (
+        "each_network_is_reached_from_its_own_address",
+        each_network_is_reached_from_its_own_address,
     ),
     (
         "a_route_without_a_preference_is_taken_over_the_systems",

@@ -427,7 +427,7 @@ fn one_reserve_route(config: &Config, name: &str) -> Result<()> {
             || config
                 .addresses
                 .iter()
-                .any(|a| a.network() == r.destination())
+                .any(|a| a.network() == r.destination() && !config.routes_network_of(*a))
         {
             return Err(Error::new(
                 ErrorKind::Unsupported,
@@ -553,6 +553,7 @@ fn advertised(
     tunnel: bool,
     live: &Arc<Live>,
     sys: &Arc<sys::Interface>,
+    reserve: Option<&Arc<crate::reserve::Reserve>>,
 ) -> Arc<crate::advert::Advertised> {
     let index = live.index();
     // A tunnel's routes go into its settings, which an Android tunnel takes
@@ -560,7 +561,16 @@ fn advertised(
     let apply: crate::advert::Apply = if tunnel {
         let sys = Arc::clone(sys);
         let live = Arc::clone(live);
+        let reserve = reserve.cloned();
         Box::new(move |route, add, _tag| {
+            // One in reserve goes in and out with the system's routes.
+            if let Some(reserve) = &reserve
+                && route.preference() == Some(crate::Preference::Reserve)
+            {
+                return reserve.advertised(route, add).map_err(|e| {
+                    Error::system(format!("holding the advertised route {route}"), e)
+                });
+            }
             tunnel_route(&sys, route, add)
                 .map_err(|e| Error::system(format!("taking the advertised route {route}"), e))?;
             follow(&live, sys.state(UNTAGGED).ok().and_then(|s| s.moved));
@@ -626,6 +636,7 @@ impl Interface {
         // what they ask, comes before the tag is taken and anything
         // changes.
         config.check()?;
+        let config = &config.with_networks()?;
         reachable(config, &config.name)?;
         capable(config, &config.name)?;
         if system.is_some() {
@@ -701,9 +712,9 @@ impl Interface {
             None => device,
         };
         let live = Arc::new(Live::new(name, index));
-        let advertised = advertised(system.is_some(), &live, &sys);
-        let device = device.with_advertised(Arc::clone(&advertised));
         let reserve = reserve(system.as_ref(), &live, &sys);
+        let advertised = advertised(system.is_some(), &live, &sys, reserve.as_ref());
+        let device = device.with_advertised(Arc::clone(&advertised));
         // What the crate kept under the index for an interface that went
         // is not this one's: its set of resolvers goes as a gone
         // interface's does, the next set for its names in its place, and
@@ -725,7 +736,7 @@ impl Interface {
         };
         // Dropping the device on failure takes the interface, and the
         // routes through it, with it.
-        made.apply(config)?;
+        made.apply_whole(config)?;
         Ok((Owned::new(made), device))
     }
 
@@ -773,9 +784,18 @@ impl Interface {
 
     /// Changes the interface from the description it holds to `config`,
     /// doing only what differs, then checks that the system holds what
-    /// `config` asks. Where a step fails, the steps already taken are
-    /// undone, so the interface is left as it was.
+    /// `config` asks. What the system no longer holds of the old one, since
+    /// another program took it away, counts as a difference, and is given
+    /// again. Where a step fails, the steps already taken are undone, so
+    /// the interface is left as it was.
     pub(crate) fn apply(&self, config: &Config) -> Result<()> {
+        config.check()?;
+        self.apply_whole(&config.with_networks()?)
+    }
+
+    /// Changes the interface as [`Interface::apply`] does, to a description
+    /// that has the routes to its addresses' networks among its own.
+    fn apply_whole(&self, config: &Config) -> Result<()> {
         let _applying = self
             .applying
             .lock()
@@ -806,7 +826,10 @@ impl Interface {
             }
             false
         });
-        let undo = self.held_now(&old, config);
+        let lost = self.lost(&mut old, config);
+        let mut undo = self.held_now(&old, config);
+        // What was gone before the change is not the change's to undo.
+        undo.routes.retain(|r| !lost.contains(r));
         // A tunnel the system hands an app takes its settings in one piece:
         // an undoing puts back its MTU, addresses and resolvers from before
         // the change whole, whatever the change gave them, and its routes
@@ -817,7 +840,9 @@ impl Interface {
         let mut withdrawn = Vec::new();
         let (changed, reached) = self.change(&old, config, None, &mut withdrawn);
         if let Err(e) = changed {
-            return Err(self.undo(reached, &undo, e, &withdrawn, before));
+            let e = self.undo(reached, &undo, e, &withdrawn, before);
+            self.still_claimed(&lost, &current);
+            return Err(e);
         }
         *self
             .config
@@ -825,6 +850,7 @@ impl Interface {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = config.clone();
         if let Err(e) = self.check(config) {
             let e = self.undo(reached, &undo, e, &withdrawn, before);
+            self.still_claimed(&lost, &current);
             *self
                 .config
                 .lock()
@@ -832,6 +858,61 @@ impl Interface {
             return Err(e);
         }
         Ok(())
+    }
+
+    /// Takes out of `old`, the description the interface held, each part
+    /// that `new` keeps and the system holds no longer, so that the change
+    /// to `new` gives it again: its MTU, MAC, forwarding and addresses.
+    /// Returns the routes gone in the same way, which the change finds
+    /// itself once the addresses are there.
+    ///
+    /// Nothing of a tunnel the system hands an app is looked at, whose
+    /// settings go to the system whole.
+    fn lost(&self, old: &mut Config, new: &Config) -> Vec<Route> {
+        if self.system.is_some() {
+            return Vec::new();
+        }
+        let Ok(state) = self.sys.state(tag_of(old)) else {
+            return Vec::new();
+        };
+        let gone = self.routes_gone(old, new, &state);
+        old.addresses
+            .retain(|a| state.addresses.contains(a) || !new.addresses.contains(a));
+        old.mtu = old.mtu.filter(|m| *m == state.mtu);
+        if self.kind == Kind::Tap && self.emulator.is_none() {
+            old.mac = old.mac.filter(|m| state.mac.is_none_or(|s| s == *m));
+        }
+        if let Some(f) = old.forwarding
+            && self
+                .sys
+                .forwarding()
+                .is_ok_and(|now| now != (f.ipv4, f.ipv6))
+        {
+            old.forwarding = None;
+        }
+        gone
+    }
+
+    /// Returns the routes of `old` that `new` keeps with their tag and that
+    /// `state` shows the system no longer holds.
+    fn routes_gone(&self, old: &Config, new: &Config, state: &State) -> Vec<Route> {
+        if self.system.is_some() || old.tag != new.tag {
+            return Vec::new();
+        }
+        let held = self.rows(old, state);
+        old.routes
+            .iter()
+            .filter(|r| new.routes.contains(r) && self.lacks(r, &held, state.mtu))
+            .copied()
+            .collect()
+    }
+
+    /// Keeps `lost`, routes of the description `held` that a failed change
+    /// did not bring back, as the program's still.
+    fn still_claimed(&self, lost: &[Route], held: &Config) {
+        for r in lost {
+            crate::prefer::record(self.index(), r, tag_of(held));
+        }
     }
 
     /// A description changes addresses without a separate tag. A native
@@ -1318,12 +1399,51 @@ impl Interface {
         (result, steps.reached)
     }
 
+    /// Returns the addresses of `config` that came with the route to their
+    /// network, to which the system now has none on the link: such as where
+    /// another program removed it, or it went as the link was down.
+    ///
+    /// A route through another interface counts too: of two in one network
+    /// a system may give one alone the route.
+    fn unrouted(&self, config: &Config) -> Vec<Prefix> {
+        let brings = |a: &&Prefix| {
+            let link_local =
+                matches!(a.address(), std::net::IpAddr::V6(v6) if v6.is_unicast_link_local());
+            !link_local
+                && !config.routes_network_of(**a)
+                && a.prefix_len() < Prefix::host(a.address()).prefix_len()
+        };
+        let mut left: Vec<Prefix> = config.addresses.iter().filter(brings).copied().collect();
+        if self.system.is_some() || left.is_empty() {
+            return Vec::new();
+        }
+        // Where the routes cannot be read, nothing says one is gone.
+        let Ok(routes) = sys::system_routes() else {
+            return Vec::new();
+        };
+        left.retain(|a| {
+            !routes.iter().any(|r| {
+                r.route.destination() == a.network()
+                    && (r.index == self.index() || r.route.gateway().is_none())
+            })
+        });
+        left
+    }
+
     /// Removes the addresses of `old` that `new` leaves out, then adds
-    /// those `new` brings, each through `steps`.
+    /// those `new` brings, each through `steps`. An address comes with its
+    /// network's route or without it, so one that changes in that, or whose
+    /// route another program took, goes and comes again.
     fn change_addresses(&self, old: &Config, new: &Config, steps: &mut Steps) -> Result<()> {
         let name = self.name();
         let context = |e: std::io::Error, what: &str| Error::system(format!("{name}: {what}"), e);
-        for a in old.addresses.iter().filter(|a| !new.addresses.contains(a)) {
+        let unrouted = self.unrouted(old);
+        let within = |a: &Prefix, c: &Config, other: &Config| {
+            c.addresses.contains(a)
+                && c.routes_network_of(*a) == other.routes_network_of(*a)
+                && !unrouted.contains(a)
+        };
+        for a in old.addresses.iter().filter(|a| !within(a, new, old)) {
             steps.take(
                 self.sys
                     .remove_address(*a)
@@ -1331,10 +1451,12 @@ impl Interface {
             )?;
             steps.reached.config.addresses.retain(|x| x != a);
         }
-        for a in new.addresses.iter().filter(|a| !old.addresses.contains(a)) {
+        // Those left came the way `new` has them.
+        steps.reached.config.network_preference = new.network_preference;
+        for a in new.addresses.iter().filter(|a| !within(a, old, new)) {
             steps.take(
                 self.sys
-                    .add_address(*a)
+                    .add_address(*a, new.routes_network_of(*a))
                     .map_err(|e| context(e, &format!("adding the address {a}"))),
             )?;
             steps.reached.config.addresses.push(*a);
@@ -1391,6 +1513,7 @@ impl Interface {
             self.readdress(steps)?;
         }
         self.change_addresses(old, new, steps)?;
+        self.advertised.prefer(new.advertised_preference);
         self.advertised
             .ignore(new.router_advertisements == crate::RouterAdvertisements::Ignore);
         steps.take(self.advertised.set(
@@ -1466,6 +1589,21 @@ impl Interface {
         steps.take(self.hold(new))
     }
 
+    /// Returns `old` without the routes the system dropped that `new` keeps,
+    /// such as with an address or while the link was down, so that they are
+    /// added again: a step of [`Interface::change`].
+    fn without_dropped(&self, old: &Config, new: &Config, steps: &mut Steps) -> Config {
+        let mut old = old.clone();
+        if let Ok(state) = self.sys.state(tag_of(&old)) {
+            for r in self.routes_gone(&old, new, &state) {
+                crate::prefer::forget(self.index(), &r);
+                old.routes.retain(|x| *x != r);
+                steps.reached.config.routes.retain(|x| *x != r);
+            }
+        }
+        old
+    }
+
     /// Gives the interface again the addresses the program gave it with
     /// `system::add_address`, with their tags, that a restart for a MAC
     /// took with the rest: a step of [`Interface::change`].
@@ -1533,6 +1671,7 @@ impl Interface {
         let name = self.name();
         let context = |e: std::io::Error, what: &str| Error::system(format!("{name}: {what}"), e);
         let (old_tag, tag) = (tag_of(old), tag_of(new));
+        let old = &self.without_dropped(old, new, steps);
         // A tunnel's routes in reserve that leave the description, and that
         // it holds now, leave its settings with this change, which commits
         // them once with everything else: so no commit takes them beside
@@ -1784,6 +1923,26 @@ impl Interface {
                 return differs(format!("lacks the address {a}"));
             }
         }
+        let held = self.rows(config, &state);
+        let matches = |r: &Route, h: &Route| self.matches(r, h, state.mtu);
+        if let Some(r) = config.routes.iter().find(|r| !self.leads(r)) {
+            return differs(format!("lacks a route for the sockets bound for {r}"));
+        }
+        for r in config.routes.iter().filter(|r| !self.scoped_apart(r)) {
+            let waits = self.reserve.as_ref().is_some_and(|w| w.waits(r));
+            if !waits && self.lacks(r, &held, state.mtu) {
+                return differs(format!("lacks the route {r}"));
+            }
+        }
+        match self.unasked(config, &held, &matches) {
+            Some(h) => differs(format!("holds the route {h}, which was not asked")),
+            None => Ok(()),
+        }
+    }
+
+    /// Returns the routes of `state`, what the system holds through the
+    /// interface, each as `config` would describe it.
+    fn rows(&self, config: &Config, state: &State) -> Vec<Route> {
         // Where the crate holds to the routes' MTUs itself and the system
         // keeps none, the crate's own are what holds.
         let keeps = sys::KEEPS_ROUTE_MTUS && self.system.is_none();
@@ -1807,7 +1966,7 @@ impl Interface {
             }
             _ => h.limited(state.mtu),
         };
-        let held: Vec<Route> = state
+        state
             .routes
             .iter()
             .map(|h| {
@@ -1827,26 +1986,23 @@ impl Interface {
                     held(h)
                 }
             })
-            .collect();
+            .collect()
+    }
+
+    /// Returns whether the row `held` of the system's is the route `route`
+    /// through the interface, whose MTU is `mtu`.
+    fn matches(&self, route: &Route, held: &Route, mtu: u32) -> bool {
         let compare = if self.system.is_some() {
             Route::matches
         } else {
             Route::matches_row
         };
-        let matches = |r: &Route, h: &Route| compare(&r.limited(state.mtu), h);
-        if let Some(r) = config.routes.iter().find(|r| !self.leads(r)) {
-            return differs(format!("lacks a route for the sockets bound for {r}"));
-        }
-        for r in config.routes.iter().filter(|r| !self.scoped_apart(r)) {
-            let waits = self.reserve.as_ref().is_some_and(|w| w.waits(r));
-            if !waits && !held.iter().any(|h| matches(r, h)) {
-                return differs(format!("lacks the route {r}"));
-            }
-        }
-        match self.unasked(config, &held, &matches) {
-            Some(h) => differs(format!("holds the route {h}, which was not asked")),
-            None => Ok(()),
-        }
+        compare(&route.limited(mtu), held)
+    }
+
+    /// Returns whether none of `held`, the rows of the system's, is `route`.
+    fn lacks(&self, route: &Route, held: &[Route], mtu: u32) -> bool {
+        !held.iter().any(|h| self.matches(route, h, mtu))
     }
 
     /// Returns a route of `held`, those the system holds through the
@@ -2524,7 +2680,7 @@ mod tests {
         let index = rtsock::index_of("lo0").unwrap();
         let sys = Arc::new(sys::Interface::open("lo0", index, Kind::Tun, Some(&system)).unwrap());
         let live = Arc::new(Live::new("lo0".to_string(), index));
-        let advertised = advertised(true, &live, &sys);
+        let advertised = advertised(true, &live, &sys, None);
         let reserve = reserve(Some(&system), &live, &sys);
         let mtus = Arc::new(Mtus::holding_reserve());
         crate::state::made(&live, Some(&mtus), reserve.as_ref(), None);

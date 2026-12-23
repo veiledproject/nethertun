@@ -118,7 +118,7 @@ macro_rules! interface_handle {
             /// gave it: to change one part, change it and give the result to
             #[doc = concat!("[`", stringify!($ty), "::apply`].")]
             pub fn config(&self) -> crate::Config {
-                self.interface.config()
+                self.interface.config().given()
             }
 
             /// Returns the interface's name now: the one asked for, or the one

@@ -343,6 +343,7 @@ pub(crate) fn supported(capability: Capability) -> bool {
         | Capability::UpdateWhileRunning
         | Capability::PreferRoutes
         | Capability::ReserveRoutes
+        | Capability::PreferNetworks
         | Capability::ScopeRoutes
         | Capability::SetRouteMtus
         | Capability::IgnoreAdvertisements
@@ -3462,14 +3463,24 @@ impl Interface {
 
     /// Gives the adapter an address; one it holds already stays another's,
     /// which [`Interface::remove_address`] leaves.
-    pub(crate) fn add_address(&self, address: Prefix) -> io::Result<()> {
+    pub(crate) fn add_address(&self, address: Prefix, bare: bool) -> io::Result<()> {
         self.settle_metric()?;
         let mut made = self
             .made
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // The description's own route to the network, left as another
+        // program took the address, goes first: Windows would make its own
+        // of it. The change adds each route that is gone after.
+        if bare {
+            iphlp::remove_route(self.index, address.network(), None)?;
+        }
         if !iphlp::create_address(self.luid, address)? {
             return Ok(());
+        }
+        if bare && let Err(e) = self.without_the_systems(address.network()) {
+            let _ = iphlp::remove_address(self.luid, address);
+            return Err(e);
         }
         crate::system::disown(self.index, address, None);
         if made.contains(&address) {
@@ -3483,6 +3494,24 @@ impl Interface {
         }
         made.push(address);
         Ok(())
+    }
+
+    /// Removes the route to `net` that Windows made with an address of the
+    /// interface, since the description orders that route itself.
+    fn without_the_systems(&self, net: Prefix) -> io::Result<()> {
+        // Windows makes the route as it takes the address, or a moment
+        // after where the adapter has only just connected.
+        let end = std::time::Instant::now() + Duration::from_secs(1);
+        while !iphlp::routes()?
+            .iter()
+            .any(|e| e.index == self.index && e.prefix == net && e.gateway.is_none())
+        {
+            if std::time::Instant::now() >= end {
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        iphlp::remove_route(self.index, net, None)
     }
 
     /// Takes back an address the interface gave its adapter; any other

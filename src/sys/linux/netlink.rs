@@ -148,6 +148,8 @@ const RTA_GATEWAY: u16 = 5;
 const RTA_PRIORITY: u16 = 6;
 /// The next hops of a route of several, each a `struct rtnexthop` and its
 /// attributes.
+/// The source address the system gives packets by the route.
+const RTA_PREFSRC: u16 = 7;
 const RTA_METRICS: u16 = 8;
 const RTA_MULTIPATH: u16 = 9;
 /// The MTU among a route's metrics.
@@ -182,6 +184,8 @@ const IFA_FLAGS: u16 = 8;
 /// keeps it: the crate reads back whether it does.
 const IFA_PROTO: u16 = 11;
 const IFA_F_NODAD: u32 = 0x02;
+/// The kernel adds no route to the address's network.
+const IFA_F_NOPREFIXROUTE: u32 = 0x200;
 /// An IPv4 address that is not the first of its network on its interface.
 const IFA_F_SECONDARY: u32 = 0x01;
 const IFF_UP: u32 = 0x1;
@@ -276,16 +280,26 @@ fn family(bytes: &[u8]) -> u8 {
 /// Returns the body of `RTM_NEWADDR` or `RTM_DELADDR`: a `struct
 /// ifaddrmsg` and the address.
 fn address_body(index: u32, address: Prefix) -> Vec<u8> {
+    address_body_as(index, address, false)
+}
+
+/// Returns the body as [`address_body`] does, with `bare` for an address
+/// that brings no route to its network.
+fn address_body_as(index: u32, address: Prefix, bare: bool) -> Vec<u8> {
+    let route = if bare { IFA_F_NOPREFIXROUTE } else { 0 };
     let addr = address.octets();
     let family = family(&addr);
     let mut b = vec![family, address.prefix_len(), 0, 0];
     b.extend_from_slice(&index.to_ne_bytes());
     if family == AF_INET {
         attr(&mut b, IFA_LOCAL, &addr);
+        if bare {
+            attr(&mut b, IFA_FLAGS, &route.to_ne_bytes());
+        }
     } else {
         // The interface's address is the program's to give: no check for
         // a duplicate on the link, which would hold it back for a second.
-        attr(&mut b, IFA_FLAGS, &IFA_F_NODAD.to_ne_bytes());
+        attr(&mut b, IFA_FLAGS, &(IFA_F_NODAD | route).to_ne_bytes());
     }
     attr(&mut b, IFA_ADDRESS, &addr);
     b
@@ -669,6 +683,16 @@ fn is_alone(rows: &[(u16, Vec<u8>)], index: u32, removed: Prefix) -> bool {
         .filter(|(kind, _)| *kind == RTM_NEWADDR)
         .filter_map(|(_, b)| address_row(b, index))
         .any(|(p, _, _)| p != removed && p.network() == removed.network())
+}
+
+/// Returns the first IPv4 address of interface `index` whose network is
+/// `net`, by `rows`, the dumped addresses.
+fn source_in(rows: &[(u16, Vec<u8>)], index: u32, net: Prefix) -> Option<Prefix> {
+    rows.iter()
+        .filter(|(kind, _)| *kind == RTM_NEWADDR)
+        .filter_map(|(_, b)| address_row(b, index))
+        .find(|(p, secondary, _)| p.network() == net && p.address().is_ipv4() && !secondary)
+        .map(|(p, ..)| p)
 }
 
 /// Returns the protocol number that marks the address `address` of
@@ -1760,6 +1784,12 @@ impl Netlink {
         self.add_address_marked(index, address, None)
     }
 
+    /// Adds an address as [`Netlink::add_address`] does, without the route
+    /// to its network, which the crate adds itself.
+    pub(crate) fn add_bare_address(&mut self, index: u32, address: Prefix) -> io::Result<bool> {
+        self.new_address(&address_body_as(index, address, true))
+    }
+
     /// Adds an address as [`Netlink::add_address`] does, marked with the
     /// protocol number `mark` where one is given, which a later run reads
     /// back to tell the address as the one its tag added. A kernel that
@@ -1774,7 +1804,11 @@ impl Netlink {
         if let Some(mark) = mark {
             attr(&mut b, IFA_PROTO, &[mark]);
         }
-        match self.request(RTM_NEWADDR, NLM_F_CREATE | NLM_F_EXCL, &b) {
+        self.new_address(&b)
+    }
+
+    fn new_address(&mut self, body: &[u8]) -> io::Result<bool> {
+        match self.request(RTM_NEWADDR, NLM_F_CREATE | NLM_F_EXCL, body) {
             Ok(()) => Ok(true),
             Err(e) if e.raw_os_error() == Some(EEXIST) => Ok(false),
             Err(e) => Err(e),
@@ -1995,7 +2029,8 @@ impl Netlink {
         let placed = Netlink::placed(route, index)?;
         self.check_tables(index, route)?;
         let (metric, _) = self.metric_of(index, &placed, protocol)?;
-        let body = route_body(index, &placed, protocol, metric);
+        let mut body = route_body(index, &placed, protocol, metric);
+        self.name_source(&mut body, index, route)?;
         // Appended after a route of the same table and metric, such as
         // another program's IPv4 route to the same destination, which
         // stays first; the same route there already fails with `EEXIST`,
@@ -2008,6 +2043,23 @@ impl Netlink {
         self.finish(index, route, &body, added)?;
         if added {
             remember(index, &placed, protocol, metric);
+        }
+        Ok(())
+    }
+
+    /// Names in `body`, that of a direct IPv4 route, the source address of
+    /// its packets where the interface has one in just that network, as the
+    /// kernel does for the route an address brings. Without it the kernel
+    /// takes the interface's first address, of another network where it has
+    /// several. For IPv6 the kernel chooses by the destination.
+    fn name_source(&mut self, body: &mut Vec<u8>, index: u32, route: &Route) -> io::Result<()> {
+        let net = route.destination().network();
+        if route.gateway().is_some() || net.address().is_ipv6() || net.prefix_len() == 32 {
+            return Ok(());
+        }
+        let source = source_in(&self.dump(RTM_GETADDR, &[0; 8])?, index, net);
+        if let Some(source) = source {
+            attr(body, RTA_PREFSRC, &source.octets());
         }
         Ok(())
     }
@@ -2026,7 +2078,8 @@ impl Netlink {
         let placed = Netlink::placed(route, index)?;
         self.check_tables(index, route)?;
         let (metric, _) = self.metric_of(index, &placed, protocol)?;
-        let body = route_body(index, &placed, protocol, metric);
+        let mut body = route_body(index, &placed, protocol, metric);
+        self.name_source(&mut body, index, route)?;
         self.request(RTM_NEWROUTE, NLM_F_CREATE | NLM_F_REPLACE, &body)?;
         remember(index, &placed, protocol, metric);
         self.finish(index, route, &body, false)?;

@@ -137,6 +137,7 @@ at run time, as in `supported(Capability::SetResolvers)`.
 | **More, on every system** | | | | | | |
 | Put a route before the system's own | `PreferRoutes` | ✅ | ✅⁹ | ✅¹⁰ | ✅ | ✅ |
 | Keep a route in reserve, after the system's own | `ReserveRoutes` | ✅ | ✅¹¹ | ✅ | ✅¹² | ✅¹² |
+| Choose whether the interface's network comes before the machine's | `PreferNetworks` | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Give a route to the sockets bound to the interface alone | `ScopeRoutes` | ✅¹³ | ✅¹⁴ | ✅¹⁵ | ✅¹⁶ | ✅¹⁷ |
 | Put its DNS servers before those of other interfaces | `PreferResolvers` | ✅ | ✅¹⁸ | ✅ | ✅ | ✅ |
 | Give a route an MTU of its own | `SetRouteMtus` | ✅ | ✅¹⁹ | ✅¹⁹ | ✅¹⁹ | ✅¹⁹ |

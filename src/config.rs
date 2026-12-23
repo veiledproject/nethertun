@@ -1082,6 +1082,42 @@ impl Tag {
     pub fn get(self) -> u8 {
         self.0
     }
+
+    /// Removes what an earlier run left under the tag, without making or
+    /// changing anything else: for a command that cleans up after a program
+    /// that was killed.
+    ///
+    /// - The process takes the tag, as with any call that names it, and
+    ///   holds it until it ends.
+    /// - Once the process has taken the tag, by this call or another, there
+    ///   is nothing left to remove, and the call does nothing.
+    /// - It succeeds whether or not there was something to remove. What a run
+    ///   recorded may have gone with its interface or a restart of the
+    ///   machine, so the call does not say which.
+    ///
+    /// # Errors
+    ///
+    /// | Kind | Where |
+    /// |------|-------|
+    /// | [`ErrorKind::Refused`] | another running process holds the tag |
+    /// | [`ErrorKind::PermissionDenied`] | the process may not change the network, or the record is another account's |
+    ///
+    /// It also fails where something could not be removed. That stays
+    /// recorded, and the next call tries again.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use nethertun::Tag;
+    ///
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// Tag::new(213)?.clean_up()?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn clean_up(self) -> Result<()> {
+        crate::iface::clean(Some(self))
+    }
 }
 
 impl TryFrom<u8> for Tag {
@@ -1144,6 +1180,11 @@ pub struct Config {
     pub(crate) router_advertisements: RouterAdvertisements,
     pub(crate) resolvers: Option<Resolvers>,
     pub(crate) forwarding: Option<Forwarding>,
+    pub(crate) network_preference: Option<Preference>,
+    pub(crate) advertised_preference: Option<Preference>,
+    /// The routes of `routes` to the networks of the addresses, which the
+    /// crate added for the network preference: none in what a program holds.
+    pub(crate) brought: Vec<Route>,
 }
 
 /// What an interface takes from the IPv6 router advertisements and the
@@ -1247,6 +1288,9 @@ impl Config {
             router_advertisements: RouterAdvertisements::default(),
             resolvers: None,
             forwarding: None,
+            network_preference: None,
+            advertised_preference: None,
+            brought: Vec::new(),
         }
     }
 
@@ -1272,6 +1316,73 @@ impl Config {
                 self.addresses.push(address);
             }
         }
+        self
+    }
+
+    /// Sets which route the system takes to the network of each address,
+    /// where another route leads there too.
+    ///
+    /// An address brings a route to its network: `10.7.0.1/24` one to
+    /// `10.7.0.0/24`. Without a preference the system makes that route, and
+    /// its own rules say whether it or another interface's comes first. With
+    /// one, the crate adds the route in its place, and orders it as it does
+    /// any route of that [`Preference`].
+    ///
+    /// **To keep the machine's own networks**, use [`Preference::Reserve`]:
+    /// where the machine is in the same network already, its traffic there
+    /// stays on that interface, and takes this one once the other goes.
+    ///
+    /// - A route of the description to the same destination, without a
+    ///   gateway, table or scope, takes the place of the network's.
+    /// - Each network counts as a route: towards [`MAX_ENTRIES`], and as the
+    ///   program's one route of its preference to that destination.
+    /// - It leaves alone the IPv6 link-local network, which each interface
+    ///   has for itself, and an address without a network, such as a `/32`.
+    /// - Changing it on a running interface takes each address away for a
+    ///   moment, since the address and its route come together.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use nethertun::{Config, Preference};
+    ///
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// let config = Config::new("tun0")
+    ///     .with_address("192.168.1.200/24".parse()?)
+    ///     .with_network_preference(Preference::Reserve);
+    /// assert_eq!(config.network_preference(), Some(Preference::Reserve));
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn with_network_preference(mut self, preference: Preference) -> Config {
+        self.network_preference = Some(preference);
+        self
+    }
+
+    /// Sets which route the system takes to a destination that a router
+    /// advertisement names, where another route leads there too.
+    ///
+    /// It holds for the routes [`RouterAdvertisements::RoutesOnly`] takes.
+    /// Without it, such a route comes before the system's own to the same
+    /// destination, as a route without a [`Preference`] does.
+    ///
+    /// **To keep a router from taking over the machine's own networks**, use
+    /// [`Preference::Reserve`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use nethertun::{Config, Preference, RouterAdvertisements};
+    ///
+    /// let config = Config::new("tap0")
+    ///     .with_router_advertisements(RouterAdvertisements::RoutesOnly { shortest: 48 })
+    ///     .with_advertised_preference(Preference::Reserve);
+    /// assert_eq!(config.advertised_preference(), Some(Preference::Reserve));
+    /// ```
+    #[must_use]
+    pub fn with_advertised_preference(mut self, preference: Preference) -> Config {
+        self.advertised_preference = Some(preference);
         self
     }
 
@@ -1475,6 +1586,43 @@ impl Config {
         self
     }
 
+    /// Leaves the routes to the networks of the addresses to the system
+    /// again.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use nethertun::{Config, Preference};
+    ///
+    /// let config = Config::new("tun0")
+    ///     .with_network_preference(Preference::Reserve)
+    ///     .without_network_preference();
+    /// assert_eq!(config.network_preference(), None);
+    /// ```
+    #[must_use]
+    pub fn without_network_preference(mut self) -> Config {
+        self.network_preference = None;
+        self
+    }
+
+    /// Takes advertised routes without a preference again.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use nethertun::{Config, Preference};
+    ///
+    /// let config = Config::new("tap0")
+    ///     .with_advertised_preference(Preference::Reserve)
+    ///     .without_advertised_preference();
+    /// assert_eq!(config.advertised_preference(), None);
+    /// ```
+    #[must_use]
+    pub fn without_advertised_preference(mut self) -> Config {
+        self.advertised_preference = None;
+        self
+    }
+
     /// Takes the tag out of the description.
     ///
     /// # Examples
@@ -1610,6 +1758,75 @@ impl Config {
     /// Returns the forwarding, where it is described.
     pub fn forwarding(&self) -> Option<Forwarding> {
         self.forwarding
+    }
+
+    /// Returns the preference of the routes to the addresses' networks,
+    /// where one is described.
+    pub fn network_preference(&self) -> Option<Preference> {
+        self.network_preference
+    }
+
+    /// Returns the preference of the routes taken from router
+    /// advertisements, where one is described.
+    pub fn advertised_preference(&self) -> Option<Preference> {
+        self.advertised_preference
+    }
+
+    /// Returns whether the crate adds the route to the network of `address`
+    /// rather than the system: where the description gives the networks a
+    /// preference, and the address has a network that is not each
+    /// interface's own.
+    pub(crate) fn routes_network_of(&self, address: Prefix) -> bool {
+        let link_local = matches!(address.address(), IpAddr::V6(a) if a.is_unicast_link_local());
+        self.network_preference.is_some()
+            && !link_local
+            && address.prefix_len() < Prefix::host(address.address()).prefix_len()
+    }
+
+    /// Returns the description with the routes to its addresses' networks
+    /// among its routes, where it gives them a preference: what the crate
+    /// holds the interface to.
+    ///
+    /// # Errors
+    ///
+    /// Fails where they are more routes than a description holds.
+    pub(crate) fn with_networks(&self) -> Result<Config> {
+        let mut whole = self.clone();
+        for a in self
+            .addresses
+            .iter()
+            .filter(|a| self.routes_network_of(**a))
+        {
+            let net = a.network();
+            let named = whole.routes.iter().any(|r| {
+                r.destination.network() == net
+                    && r.gateway.is_none()
+                    && r.table.is_none()
+                    && !r.scoped
+            });
+            if !named {
+                let route = Route::new(net).held_preference(self.network_preference);
+                whole.routes.push(route);
+                whole.brought.push(route);
+            }
+        }
+        if whole.routes.len() > MAX_ENTRIES {
+            return Err(Error::new(
+                ErrorKind::InvalidInput,
+                format!(
+                    "more than {MAX_ENTRIES} routes, those to the addresses' networks included"
+                ),
+            ));
+        }
+        Ok(whole)
+    }
+
+    /// Returns the description as the program gave it, without the routes
+    /// [`Config::with_networks`] added.
+    pub(crate) fn given(mut self) -> Config {
+        let brought = std::mem::take(&mut self.brought);
+        self.routes.retain(|r| !brought.contains(r));
+        self
     }
 
     /// Returns how a TAP interface is made.

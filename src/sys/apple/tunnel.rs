@@ -80,13 +80,13 @@ impl Tunnel {
         Ok(())
     }
 
-    pub(crate) fn add_address(&self, address: Prefix) -> io::Result<()> {
-        self.settings()?.add_address(address);
+    pub(crate) fn add_address(&self, address: Prefix, bare: bool) -> io::Result<()> {
+        self.settings()?.add_address(address, bare);
         Ok(())
     }
 
     pub(crate) fn remove_address(&self, address: Prefix) -> io::Result<()> {
-        self.settings()?.addresses.retain(|a| *a != address);
+        self.settings()?.remove_address(address);
         Ok(())
     }
 
@@ -275,8 +275,6 @@ pub(crate) fn check_reserve(config: &crate::Config) -> io::Result<()> {
         return Ok(());
     }
     ne::check(&Settings {
-        mtu: config.mtu,
-        addresses: config.addresses.clone(),
         routes: routes()
             .map(|r| {
                 let r = r.without_mtu();
@@ -287,7 +285,7 @@ pub(crate) fn check_reserve(config: &crate::Config) -> io::Result<()> {
                 }
             })
             .collect(),
-        resolvers: config.resolvers.clone(),
+        ..Settings::of(config)
     })
 }
 
@@ -349,7 +347,8 @@ mod tests {
         ne::fake::release_object(provider);
         let index = rtsock::index_of("lo0").unwrap();
         let t = Tunnel::new(&system, "lo0", index);
-        t.add_address("127.0.0.1/8".parse().unwrap()).unwrap();
+        t.add_address("127.0.0.1/8".parse().unwrap(), false)
+            .unwrap();
         t.add_route(&"127.0.0.0/8".parse().unwrap()).unwrap();
         (t, provider as usize)
     }

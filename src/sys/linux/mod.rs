@@ -129,6 +129,7 @@ pub(crate) fn supported(capability: Capability) -> bool {
         | Capability::UpdateWhileRunning
         | Capability::PreferRoutes
         | Capability::ReserveRoutes
+        | Capability::PreferNetworks
         | Capability::ScopeRoutes
         | Capability::SetRouteMtus
         | Capability::IgnoreAdvertisements
@@ -178,6 +179,7 @@ pub(crate) fn supported(capability: Capability) -> bool {
         | Capability::UpdateWhileRunning
         | Capability::PreferRoutes
         | Capability::ReserveRoutes
+        | Capability::PreferNetworks
         | Capability::SetRouteMtus
         | Capability::IgnoreAdvertisements
         | Capability::UseAdvertisedRoutes
@@ -547,6 +549,10 @@ pub(crate) fn create(
     let end = req.name.iter().position(|b| *b == 0).unwrap_or(16);
     let name = String::from_utf8_lossy(&req.name[..end]).into_owned();
     let index = index_of(req.name)?;
+    #[cfg(target_os = "linux")]
+    if kind == Kind::Tap {
+        answer_for_itself(&name)?;
+    }
     Ok((
         Device {
             file,
@@ -557,6 +563,26 @@ pub(crate) fn create(
         name,
         index,
     ))
+}
+
+/// Has the native TAP interface `name` answer ARP for its own addresses
+/// alone, and ask from an address of its own. By itself Linux answers on
+/// any link for every address of the machine, and may ask with another
+/// interface's, which tells whoever is on the link what other addresses the
+/// machine has.
+///
+/// Where the process may not write the kernel's settings, as in an ordinary
+/// container, the interface keeps the kernel's own.
+#[cfg(target_os = "linux")]
+fn answer_for_itself(name: &str) -> io::Result<()> {
+    if !conf_name_ok(name) {
+        return Ok(());
+    }
+    let conf = |s: &str| format!("/proc/sys/net/ipv4/conf/{name}/{s}");
+    match write_settings(&[(conf("arp_ignore"), "1"), (conf("arp_announce"), "2")]) {
+        Err(e) if unwritable(&e) => Ok(()),
+        other => other,
+    }
 }
 
 /// Opens the lock file of `tag`, which one running process at a time
@@ -2302,10 +2328,15 @@ impl Interface {
     /// Gives the interface an address of its description. One it holds
     /// already is no failure, and stays another's: neither dropping it from
     /// the description nor undoing a change takes it away.
-    pub(crate) fn add_address(&self, address: Prefix) -> io::Result<()> {
-        handed!(self, t => t.add_address(address));
+    pub(crate) fn add_address(&self, address: Prefix, bare: bool) -> io::Result<()> {
+        handed!(self, t => t.add_address(address, bare));
         let mut netlink = self.netlink()?;
-        if !netlink.add_address(self.index, address)? {
+        let added = if bare {
+            netlink.add_bare_address(self.index, address)?
+        } else {
+            netlink.add_address(self.index, address)?
+        };
+        if !added {
             return Ok(());
         }
         // A previous address made separately must have gone.
@@ -2744,10 +2775,10 @@ mod tests {
         // stays the administrator's.
         iface.remove_address(theirs).unwrap();
         let untouched = ip(&["address", "show", "dev", "nt-made0"]);
-        iface.add_address(theirs).unwrap();
+        iface.add_address(theirs, false).unwrap();
         iface.remove_address(theirs).unwrap();
         // One the crate made goes.
-        iface.add_address(mine).unwrap();
+        iface.add_address(mine, false).unwrap();
         let made = ip(&["address", "show", "dev", "nt-made0"]);
         iface.remove_address(mine).unwrap();
         let after = ip(&["address", "show", "dev", "nt-made0"]);

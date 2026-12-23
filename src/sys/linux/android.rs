@@ -1088,13 +1088,13 @@ impl Tunnel {
         Ok(())
     }
 
-    pub(crate) fn add_address(&self, address: Prefix) -> io::Result<()> {
-        self.settings()?.add_address(address);
+    pub(crate) fn add_address(&self, address: Prefix, bare: bool) -> io::Result<()> {
+        self.settings()?.add_address(address, bare);
         Ok(())
     }
 
     pub(crate) fn remove_address(&self, address: Prefix) -> io::Result<()> {
-        self.settings()?.addresses.retain(|a| *a != address);
+        self.settings()?.remove_address(address);
         Ok(())
     }
 
@@ -1366,6 +1366,7 @@ mod tests {
         let ok = Settings {
             mtu: Some(1400),
             addresses: vec!["10.7.0.1/24".parse().unwrap()],
+            bare: Vec::new(),
             routes: vec!["0.0.0.0/0".parse().unwrap()],
             resolvers: Some(crate::Resolvers::new(["10.7.0.53".parse().unwrap()])),
         };

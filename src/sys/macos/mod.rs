@@ -123,6 +123,7 @@ fn supported_in(capability: Capability, tunnel: bool) -> bool {
         | Capability::UpdateWhileRunning
         | Capability::PreferRoutes
         | Capability::ReserveRoutes
+        | Capability::PreferNetworks
         | Capability::SetRouteMtus
         | Capability::IgnoreAdvertisements
         | Capability::UseAdvertisedRoutes
@@ -981,11 +982,53 @@ fn send(
     use std::sync::atomic::{AtomicI32, Ordering};
     static SEQ: AtomicI32 = AtomicI32::new(1);
     let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-    let mut m = rtsock::route_message(kind, dst, via, mark, seq);
+    let flags = if kind == RTM_ADD && finds_neighbours(dst, via)? {
+        mark | rtsock::RTF_CLONING
+    } else {
+        mark
+    };
+    let mut m = rtsock::route_message(kind, dst, via, flags, seq);
     if let Some(mtu) = mtu {
         rtsock::set_mtu(&mut m, mtu);
     }
+    if kind == RTM_ADD
+        && let Some(source) = source_in(dst, via)?
+    {
+        rtsock::set_source(&mut m, source);
+    }
     rtsock::send(&m)
+}
+
+/// Returns whether a route is one to an IPv6 network on an Ethernet link,
+/// whose neighbours the kernel must find one by one. For IPv4 it does so
+/// by itself; an IPv6 route it would take for a single neighbour's.
+fn finds_neighbours(dst: Prefix, via: Via) -> io::Result<bool> {
+    let Via::Link(index) = via else {
+        return Ok(false);
+    };
+    if dst.address().is_ipv4() || dst.prefix_len() == 128 {
+        return Ok(false);
+    }
+    Ok(rtsock::system_interfaces()?
+        .iter()
+        .any(|i| i.index == u32::from(index) && i.kind == crate::system::InterfaceKind::Ethernet))
+}
+
+/// Returns the IPv4 address a route to `dst` on the link of an interface
+/// leaves from: the interface's first in that network. Without it, macOS
+/// takes the interface's first address of all. For IPv6 it chooses by
+/// destination.
+fn source_in(dst: Prefix, via: Via) -> io::Result<Option<IpAddr>> {
+    let Via::Link(index) = via else {
+        return Ok(None);
+    };
+    if dst.address().is_ipv6() || dst.is_default() {
+        return Ok(None);
+    }
+    Ok(system_addresses()?
+        .into_iter()
+        .find(|a| a.index == u32::from(index) && dst.contains(a.address.address()))
+        .map(|a| a.address.address()))
 }
 
 /// Returns whether `table` holds the route to `dst` by `via` that `mark`
@@ -1194,6 +1237,9 @@ struct Displaced {
     /// The name of its interface, which its line of the ledger keeps with
     /// the index; empty until the route is held.
     name: Name,
+    /// Whether it stands in for a route the kernel did not make, which goes
+    /// with the address it is for.
+    stands_in: bool,
 }
 
 /// The name of an interface as the kernel holds it, at most 15 bytes.
@@ -1307,6 +1353,7 @@ impl Displaced {
             },
             tag: UNTAGGED,
             name: Name::default(),
+            stands_in: false,
         })
     }
 
@@ -1625,6 +1672,7 @@ fn settle_alone(dst: Prefix, tag: u8, leaving: Leaving) -> io::Result<()> {
     if listed_displaced(&peers).is_some_and(|d| d.direct_helper()) {
         return wait_scoped(dst, &ours);
     }
+    without_the_kernels(dst)?;
     let unscoped = without_leaving(unscoped_of(&rtsock::dump()?, dst), &peers)?;
     // A route of the program's by its interface and gateway. The row may
     // be the system's own, there before the program asked for the route:
@@ -1645,7 +1693,7 @@ fn settle_alone(dst: Prefix, tag: u8, leaving: Leaving) -> io::Result<()> {
     let Beside::Goes(unscoped) = beside_peers(dst, &ours, &peers, unscoped)? else {
         return wait_scoped(dst, &ours);
     };
-    let (own_held, adopted, waiting) = held_at(dst, &peers)?;
+    let (own_held, adopted, waiting) = held_at(dst, &peers, &ours)?;
     let held = own_held.or(adopted).or(waiting);
     // The system's own route: the unscoped one where it is not the
     // crate's, or one a route of the crate's took the place of before.
@@ -1719,7 +1767,9 @@ fn settle_alone(dst: Prefix, tag: u8, leaving: Leaving) -> io::Result<()> {
             // The address's route came back unscoped: this process's to
             // remove with the address where it added the row, and no
             // other's.
-            if waiting == Some(d) {
+            if d.stands_in {
+                set_stand_in(dst, d.index, added);
+            } else if waiting == Some(d) {
                 set_net(dst, d.index, true, false);
                 set_net(dst, d.index, false, added);
             }
@@ -1736,10 +1786,13 @@ fn settle_alone(dst: Prefix, tag: u8, leaving: Leaving) -> io::Result<()> {
 /// it takes the place; and the route an address brought to the network,
 /// waiting scoped behind a route of the program's, which is the system's
 /// route there where no other is held and comes back unscoped once
-/// nothing comes before it.
+/// nothing comes before it. Beside routes of the program's in reserve, the
+/// last may be the one to another interface's network that the kernel left
+/// out.
 fn held_at(
     dst: Prefix,
     peers: &crate::sys::peers::Peer,
+    ours: &[(u32, Route, Option<crate::Preference>)],
 ) -> io::Result<(Option<Displaced>, Option<Displaced>, Option<Displaced>)> {
     let own_held = DISPLACED
         .lock()
@@ -1752,7 +1805,10 @@ fn held_at(
     let waiting = if own_held.is_some() || adopted.is_some() {
         None
     } else {
-        waiting_net(dst)?
+        match waiting_net(dst)? {
+            None if ours_in_reserve(ours) => network_of_another(dst, ours)?,
+            waits => waits,
+        }
     };
     Ok((own_held, adopted, waiting))
 }
@@ -1815,6 +1871,7 @@ fn the_systems(e: &rtsock::Entry, held: Option<Displaced>, tag: u8) -> io::Resul
         mtu: e.mtu,
         tag: again.map_or(tag, |h| h.tag),
         name: again.map_or_else(Name::default, |h| h.name),
+        stands_in: false,
     })
 }
 
@@ -2100,6 +2157,128 @@ fn set_net(net: Prefix, index: u16, scoped: bool, is: bool) {
     }
 }
 
+/// The networks of the addresses the crate gave without the kernel's route
+/// to them, each with its interface: the description orders that route, so
+/// the kernel's goes wherever it comes.
+static BARE: std::sync::Mutex<Vec<(Prefix, u16)>> = std::sync::Mutex::new(Vec::new());
+
+/// The routes to the network of another interface's address that this
+/// process added in the kernel's place, each with its interface. The kernel
+/// adds none where a route to the network is there as the address comes, and
+/// takes none back with the address then.
+static STAND_INS: std::sync::Mutex<Vec<(Prefix, u16)>> = std::sync::Mutex::new(Vec::new());
+
+/// Returns whether `list` holds the network `net` with interface `index`.
+fn noted(list: &std::sync::Mutex<Vec<(Prefix, u16)>>, net: Prefix, index: u16) -> bool {
+    list.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .contains(&(net.network(), index))
+}
+
+/// Notes or forgets the network `net` with interface `index` in `list`, and
+/// returns whether there was room.
+fn note(list: &std::sync::Mutex<Vec<(Prefix, u16)>>, net: Prefix, index: u16, is: bool) -> bool {
+    let key = (net.network(), index);
+    let mut all = list
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    all.retain(|k| *k != key);
+    if is && all.len() >= MAX_CHANGED {
+        return false;
+    }
+    if is {
+        all.push(key);
+    }
+    true
+}
+
+/// Notes that this process added the route to `net` through interface
+/// `index` in the kernel's place, where it `added` one.
+fn set_stand_in(net: Prefix, index: u16, added: bool) {
+    if added {
+        note(&STAND_INS, net, index, true);
+    }
+}
+
+/// Removes the routes to `dst` that the kernel made for an address
+/// whose network's route the description orders, and one this process added
+/// in the kernel's place for an address that is gone since.
+fn without_the_kernels(dst: Prefix) -> io::Result<()> {
+    let direct = |e: &rtsock::Entry| e.prefix == dst && e.flags & RTF_GATEWAY == 0;
+    let table = rtsock::dump()?;
+    // Scoped too, as the kernel makes the route where another interface is
+    // in the network. No program made one that is not static.
+    for e in table
+        .iter()
+        .filter(|e| direct(e) && e.flags & rtsock::RTF_STATIC == 0 && noted(&BARE, dst, e.index))
+    {
+        delete(dst, Via::Link(e.index), e.flags & RTF_IFSCOPE)?;
+    }
+    let Some(e) = unscoped_of(&table, dst).filter(direct) else {
+        return Ok(());
+    };
+    let left = noted(&STAND_INS, dst, e.index)
+        && !system_addresses()?
+            .iter()
+            .any(|a| a.index == u32::from(e.index) && a.address.network() == dst);
+    if left {
+        delete(dst, Via::Link(e.index), 0)?;
+        note(&STAND_INS, dst, e.index, false);
+    }
+    Ok(())
+}
+
+/// Returns whether every unscoped route of `ours` comes after the system's.
+fn ours_in_reserve(ours: &[(u32, Route, Option<crate::Preference>)]) -> bool {
+    !ours.is_empty()
+        && ours
+            .iter()
+            .all(|(_, _, p)| crate::prefer::rank(*p, true) > 2)
+}
+
+/// Returns the route to `dst` through an interface that has an address in
+/// that network and none of `ours`, as one of the system's to put in place.
+/// The kernel makes it with the address, but not where a route of the
+/// program's to the network was there first.
+fn network_of_another(
+    dst: Prefix,
+    ours: &[(u32, Route, Option<crate::Preference>)],
+) -> io::Result<Option<Displaced>> {
+    let with: Vec<u32> = system_addresses()?
+        .into_iter()
+        .filter(|a| {
+            a.address.network() == dst
+                && a.address.prefix_len() < Prefix::host(a.address.address()).prefix_len()
+                && !ours.iter().any(|(i, ..)| *i == a.index)
+        })
+        .map(|a| a.index)
+        .collect();
+    if with.is_empty() {
+        return Ok(None);
+    }
+    Ok(rtsock::system_interfaces()?
+        .into_iter()
+        // An IPv4 address of a point-to-point interface brings a route to
+        // its other end alone.
+        .find(|i| {
+            i.up && with.contains(&i.index)
+                && (dst.address().is_ipv6() || i.kind == crate::system::InterfaceKind::Ethernet)
+        })
+        .and_then(|i| {
+            Some(Displaced {
+                dst,
+                index: u16::try_from(i.index).ok()?,
+                gateway: None,
+                copied: false,
+                mark: 0,
+                mtu: None,
+                tag: UNTAGGED,
+                name: Name::of(&i.name),
+                stands_in: true,
+            })
+        }))
+}
+
 /// Returns the route to `dst` that an address brought and that waits
 /// scoped to its interface, where this process added one and the system
 /// holds it still, as a route of the system's to put back.
@@ -2134,6 +2313,7 @@ fn waiting_net(dst: Prefix) -> io::Result<Option<Displaced>> {
             mtu: None,
             tag: UNTAGGED,
             name: Name::of(&rtsock::name_of(u32::from(index)).unwrap_or_default()),
+            stands_in: false,
         }))
 }
 
@@ -3206,14 +3386,14 @@ impl Interface {
         }
     }
 
-    pub(crate) fn add_address(&self, address: Prefix) -> io::Result<()> {
+    pub(crate) fn add_address(&self, address: Prefix, bare: bool) -> io::Result<()> {
         match self {
             Interface::Kernel(k) => {
-                k.add_address(address)?;
+                k.add_address(address, bare)?;
                 crate::system::disown(k.index, address, None);
                 Ok(())
             }
-            Interface::Tunnel(t) => t.add_address(address),
+            Interface::Tunnel(t) => t.add_address(address, bare),
         }
     }
 
@@ -3373,6 +3553,10 @@ pub(crate) struct Kernel {
 impl Drop for Kernel {
     fn drop(&mut self) {
         if self.made {
+            let index = u16::try_from(self.index).unwrap_or(0);
+            BARE.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .retain(|(_, i)| *i != index);
             let _ = set_entry(self.index, &self.name, None, UNTAGGED);
         }
     }
@@ -3452,7 +3636,9 @@ impl Kernel {
         run(IFCONFIG, &[&self.name, if up { "up" } else { "down" }])
     }
 
-    pub(crate) fn add_address(&self, address: Prefix) -> io::Result<()> {
+    /// Gives the interface `address`: with `bare`, without the route to its
+    /// network.
+    pub(crate) fn add_address(&self, address: Prefix, bare: bool) -> io::Result<()> {
         // ifconfig replaces an existing alias, and removing it from
         // the description later would remove the original with it.
         if rtsock::link_state(&self.name)?
@@ -3465,7 +3651,32 @@ impl Kernel {
                 format!("{} already holds {}", self.name, address.address()),
             ));
         }
+        if bare {
+            return self.add_bare_address(address);
+        }
         self.add_address_routed(address).map(drop)
+    }
+
+    /// Gives the interface `address` without a route to its network, which
+    /// the description orders. The kernel's goes in the same turn at
+    /// changing the routes.
+    fn add_bare_address(&self, address: Prefix) -> io::Result<()> {
+        let _turn = turn()?;
+        let net = address.network();
+        let index = u16::try_from(self.index).unwrap_or(0);
+        if !note(&BARE, net, index, true) {
+            return Err(io::Error::other(format!(
+                "the crate holds {MAX_CHANGED} networks of addresses already"
+            )));
+        }
+        let given = self
+            .alias(address, true)
+            .and_then(|()| without_the_kernels(net));
+        if given.is_err() {
+            let _ = self.alias(address, false);
+            note(&BARE, net, index, false);
+        }
+        given
     }
 
     /// Returns whether the address needs a route to its network of the
@@ -3605,6 +3816,10 @@ impl Kernel {
         // another, as after a change of network, and `ifconfig` removes an
         // IPv4 address whatever its prefix. One already gone is no failure.
         let present = held.contains(&address);
+        if !shares_network(&held, address) {
+            let index = u16::try_from(self.index).unwrap_or(0);
+            note(&BARE, address.network(), index, false);
+        }
         if !self.routed(address) {
             return if present {
                 self.alias(address, false)
@@ -4038,6 +4253,7 @@ mod tests {
             mtu: None,
             tag: 201,
             name: Name::of("en0"),
+            stands_in: false,
         };
         assert_eq!(d.line(), "displaced 0.0.0.0/0 5 192.168.1.1 1 0 -");
         assert_eq!(

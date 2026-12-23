@@ -161,6 +161,36 @@ fn a_preferred_route_wins_and_a_reserve_waits_everywhere() {
 
 #[test]
 #[ignore = "changes the machine"]
+fn an_interface_changed_from_outside_is_put_right_by_apply() {
+    scenarios::an_interface_changed_from_outside_is_put_right_by_apply();
+}
+
+#[test]
+#[ignore = "changes the machine"]
+fn a_tag_is_cleaned_up_without_an_interface() {
+    scenarios::a_tag_is_cleaned_up_without_an_interface();
+}
+
+#[test]
+#[ignore = "changes the machine"]
+fn advertised_routes_wait_behind_the_systems() {
+    scenarios::advertised_routes_wait_behind_the_systems();
+}
+
+#[test]
+#[ignore = "changes the machine"]
+fn a_network_waits_behind_another_interfaces() {
+    scenarios::a_network_waits_behind_another_interfaces();
+}
+
+#[test]
+#[ignore = "changes the machine"]
+fn each_network_is_reached_from_its_own_address() {
+    scenarios::each_network_is_reached_from_its_own_address();
+}
+
+#[test]
+#[ignore = "changes the machine"]
 fn a_route_without_a_preference_is_taken_over_the_systems() {
     scenarios::a_route_without_a_preference_is_taken_over_the_systems();
 }
@@ -245,6 +275,7 @@ capability_tests! {
     capability_clean_up_after_crash
     capability_prefer_routes
     capability_reserve_routes
+    capability_prefer_networks
     capability_scope_routes
     capability_prefer_resolvers
     capability_set_route_mtus

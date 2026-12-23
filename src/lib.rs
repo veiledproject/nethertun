@@ -234,7 +234,8 @@ pub enum Capability {
     /// [`route::Watch`].
     WatchChanges,
     /// Have the next run remove what a killed run left, with
-    /// [`Config::with_tag`].
+    /// [`Config::with_tag`], or a command of its own, with
+    /// [`Tag::clean_up`].
     CleanUpAfterCrash,
     // More, on every system.
     /// Prefer a route to the system's own to the same destination, with
@@ -243,6 +244,10 @@ pub enum Capability {
     /// Keep a route in reserve, which is taken only while the system has no
     /// other to the destination, with [`Route::reserve`].
     ReserveRoutes,
+    /// Choose whether the interface's own networks come before or after the
+    /// machine's, with [`Config::with_network_preference`]: such as for an
+    /// address in a network the machine is in already.
+    PreferNetworks,
     /// Scope a route to the sockets bound to the interface, with
     /// [`Route::with_scope`]: every other socket keeps the route it had.
     ///
@@ -366,6 +371,7 @@ impl Capability {
         Capability::CleanUpAfterCrash,
         Capability::PreferRoutes,
         Capability::ReserveRoutes,
+        Capability::PreferNetworks,
         Capability::ScopeRoutes,
         Capability::PreferResolvers,
         Capability::SetRouteMtus,
@@ -634,33 +640,34 @@ mod tests {
             Capability::CleanUpAfterCrash => 11,
             Capability::PreferRoutes => 12,
             Capability::ReserveRoutes => 13,
-            Capability::ScopeRoutes => 14,
-            Capability::PreferResolvers => 15,
-            Capability::SetRouteMtus => 16,
-            Capability::SetMac => 17,
-            Capability::HandOverDevice => 18,
-            Capability::IgnoreAdvertisements => 19,
-            Capability::UseAdvertisedRoutes => 20,
-            Capability::ReadInterfaces => 21,
-            Capability::ReadAddresses => 22,
-            Capability::ReadRoutes => 23,
-            Capability::ReadResolvers => 24,
-            Capability::CreateNativeTap => 25,
-            Capability::ChooseName => 26,
-            Capability::SetDomainResolvers => 27,
-            Capability::SetInterfaceForwarding => 28,
-            Capability::ReadForwarding => 29,
-            Capability::ReadDomainResolvers => 30,
-            Capability::ChangeRoutes => 31,
-            Capability::ChangeAddresses => 32,
-            Capability::ChangeResolvers => 33,
-            Capability::ChangeDomainResolvers => 34,
-            Capability::ChangeForwarding => 35,
-            Capability::ChangeRouteMtus => 36,
-            Capability::UseRoutingRules => 37,
+            Capability::PreferNetworks => 14,
+            Capability::ScopeRoutes => 15,
+            Capability::PreferResolvers => 16,
+            Capability::SetRouteMtus => 17,
+            Capability::SetMac => 18,
+            Capability::HandOverDevice => 19,
+            Capability::IgnoreAdvertisements => 20,
+            Capability::UseAdvertisedRoutes => 21,
+            Capability::ReadInterfaces => 22,
+            Capability::ReadAddresses => 23,
+            Capability::ReadRoutes => 24,
+            Capability::ReadResolvers => 25,
+            Capability::CreateNativeTap => 26,
+            Capability::ChooseName => 27,
+            Capability::SetDomainResolvers => 28,
+            Capability::SetInterfaceForwarding => 29,
+            Capability::ReadForwarding => 30,
+            Capability::ReadDomainResolvers => 31,
+            Capability::ChangeRoutes => 32,
+            Capability::ChangeAddresses => 33,
+            Capability::ChangeResolvers => 34,
+            Capability::ChangeDomainResolvers => 35,
+            Capability::ChangeForwarding => 36,
+            Capability::ChangeRouteMtus => 37,
+            Capability::UseRoutingRules => 38,
         };
         let seen: Vec<usize> = Capability::ALL.iter().map(|c| place(*c)).collect();
-        assert_eq!(seen, (0..38).collect::<Vec<_>>());
+        assert_eq!(seen, (0..39).collect::<Vec<_>>());
     }
 
     #[test]

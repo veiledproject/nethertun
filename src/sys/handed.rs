@@ -9,6 +9,9 @@ use crate::config::{Prefix, Route};
 pub(crate) struct Settings {
     pub(crate) mtu: Option<u32>,
     pub(crate) addresses: Vec<Prefix>,
+    /// Those of the addresses whose networks' routes are among `routes`,
+    /// where the description gives them a preference.
+    pub(crate) bare: Vec<Prefix>,
     pub(crate) routes: Vec<Route>,
     pub(crate) resolvers: Option<crate::Resolvers>,
 }
@@ -16,29 +19,46 @@ pub(crate) struct Settings {
 impl Settings {
     /// Returns the settings of a description.
     #[cfg_attr(
-        not(target_os = "android"),
-        expect(dead_code, reason = "only Android establishes its settings at once")
+        not(any(target_os = "android", target_os = "ios", target_os = "macos")),
+        expect(dead_code, reason = "only the systems that hand a tunnel")
     )]
     pub(crate) fn of(config: &crate::Config) -> Settings {
         Settings {
             mtu: config.mtu,
             addresses: config.addresses.clone(),
+            bare: config
+                .addresses
+                .iter()
+                .filter(|a| config.routes_network_of(**a))
+                .copied()
+                .collect(),
             routes: config.routes.clone(),
             resolvers: config.resolvers.clone(),
         }
     }
 
-    pub(crate) fn add_address(&mut self, address: Prefix) {
+    /// Adds an address: with `bare`, without the route to its network.
+    pub(crate) fn add_address(&mut self, address: Prefix, bare: bool) {
         if !self.addresses.contains(&address) {
             self.addresses.push(address);
         }
+        self.bare.retain(|a| *a != address);
+        if bare {
+            self.bare.push(address);
+        }
+    }
+
+    pub(crate) fn remove_address(&mut self, address: Prefix) {
+        self.addresses.retain(|a| *a != address);
+        self.bare.retain(|a| *a != address);
     }
 
     /// Returns the routes the system is handed: one to each destination
     /// described, a preferred one first, since every route of the tunnel
     /// leads into it alike; and the network of each address, which
     /// every other interface routes to itself with the address, and a
-    /// handed tunnel only where it is told.
+    /// handed tunnel only where it is told, but where `bare` says that the
+    /// description orders that route.
     #[cfg_attr(
         not(any(target_os = "android", target_os = "ios", target_os = "macos")),
         expect(dead_code, reason = "only the systems that hand a tunnel")
@@ -52,7 +72,7 @@ impl Settings {
                 all.push(r);
             }
         }
-        for a in &self.addresses {
+        for a in self.addresses.iter().filter(|a| !self.bare.contains(a)) {
             let net = Route::new(a.network());
             if !all.iter().any(|r| r.destination() == net.destination()) {
                 all.push(net);
@@ -104,6 +124,7 @@ mod tests {
         let before = Settings {
             mtu: None,
             addresses: vec!["10.7.0.1/24".parse().unwrap()],
+            bare: Vec::new(),
             routes: vec![r("10.80.0.0/16"), r("10.81.0.0/16"), r("10.82.0.0/16")],
             resolvers: None,
         };
@@ -113,6 +134,7 @@ mod tests {
         let mut now = Settings {
             mtu: Some(1300),
             addresses: vec!["10.9.0.1/24".parse().unwrap()],
+            bare: Vec::new(),
             routes: vec![r("10.82.0.0/16"), r("10.90.0.0/16"), r("10.80.0.0/16")],
             resolvers: Some(crate::Resolvers::new(["10.9.0.53".parse().unwrap()])),
         };

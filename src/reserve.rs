@@ -35,6 +35,9 @@ pub(crate) type Current = Box<dyn Fn() -> u32 + Send + Sync>;
 pub(crate) struct Reserve {
     /// Each route as described, and whether the tunnel holds it now.
     routes: Mutex<Vec<(Route, bool)>>,
+    /// Those of them taken from router advertisements, which a change of
+    /// the description leaves.
+    advertised: Mutex<Vec<Route>>,
     apply: Apply,
     current: Current,
 }
@@ -54,6 +57,7 @@ impl Reserve {
     pub(crate) fn new(apply: Apply, current: Current) -> Arc<Reserve> {
         Arc::new(Reserve {
             routes: Mutex::new(Vec::new()),
+            advertised: Mutex::new(Vec::new()),
             apply,
             current,
         })
@@ -69,11 +73,12 @@ impl Reserve {
     pub(crate) fn set(&self, routes: &[Route]) -> std::io::Result<()> {
         {
             let mut held = self.routes.lock().unwrap_or_else(PoisonError::into_inner);
+            let taken_in = self.taken_in();
             let mut failed = None;
             // A route whose removal failed stays as held, as the tunnel
             // still holds it, for the undo of the change to find.
             held.retain(|(r, there)| {
-                if routes.contains(r) {
+                if routes.contains(r) || taken_in.contains(r) {
                     return true;
                 }
                 if *there && let Err(e) = (self.apply)(&taken(r), false) {
@@ -91,7 +96,7 @@ impl Reserve {
                 }
                 // A route left out would be neither in the tunnel nor
                 // waiting: the change fails instead.
-                if held.len() >= MAX {
+                if held.len() >= MAX + taken_in.len() {
                     return Err(std::io::Error::other(format!(
                         "more than {MAX} routes in reserve in one tunnel"
                     )));
@@ -115,9 +120,10 @@ impl Reserve {
     /// change's other routes and addresses.
     pub(crate) fn leave(&self, routes: &[Route]) -> Vec<Route> {
         let mut held = self.routes.lock().unwrap_or_else(PoisonError::into_inner);
+        let taken_in = self.taken_in();
         let mut leaving = Vec::new();
         held.retain(|(r, there)| {
-            if routes.contains(r) {
+            if routes.contains(r) || taken_in.contains(r) {
                 return true;
             }
             if *there {
@@ -126,6 +132,51 @@ impl Reserve {
             false
         });
         leaving
+    }
+
+    /// Returns the routes in reserve taken from router advertisements.
+    fn taken_in(&self) -> Vec<Route> {
+        self.advertised
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Holds `route`, taken in reserve from a router advertisement, beside
+    /// those described, or with `add` false holds it no more and takes it
+    /// out of the tunnel. Their number is the taker's to bound.
+    ///
+    /// # Errors
+    ///
+    /// Fails as [`Reserve::set`] does, and then holds what it held before.
+    pub(crate) fn advertised(&self, route: &Route, add: bool) -> std::io::Result<()> {
+        let list = || {
+            self.advertised
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+        };
+        if !add {
+            let mut held = self.routes.lock().unwrap_or_else(PoisonError::into_inner);
+            if held.iter().any(|(r, there)| r == route && *there) {
+                (self.apply)(&taken(route), false)?;
+            }
+            held.retain(|(r, _)| r != route);
+            list().retain(|r| r != route);
+            return Ok(());
+        }
+        {
+            let mut held = self.routes.lock().unwrap_or_else(PoisonError::into_inner);
+            if !held.iter().any(|(r, _)| r == route) {
+                held.push((*route, false));
+                list().push(*route);
+            }
+        }
+        if let Err(e) = self.settle() {
+            let _ = self.advertised(route, false);
+            return Err(e);
+        }
+        watch();
+        Ok(())
     }
 
     /// Returns whether `route`, described in reserve, waits out of the

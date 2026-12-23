@@ -56,6 +56,7 @@ const RTA_DST: i32 = 0x1;
 const RTA_GATEWAY: i32 = 0x2;
 const RTA_NETMASK: i32 = 0x4;
 const RTA_IFP: i32 = 0x10;
+const RTA_IFA: i32 = 0x20;
 const RTF_UP: i32 = 0x1;
 pub(crate) const RTF_GATEWAY: i32 = 0x2;
 /// `RTF_REJECT` and `RTF_BLACKHOLE`: routes that refuse or drop what they
@@ -63,7 +64,10 @@ pub(crate) const RTF_GATEWAY: i32 = 0x2;
 pub(crate) const RTF_REJECT: i32 = 0x8;
 pub(crate) const RTF_BLACKHOLE: i32 = 0x1000;
 const RTF_HOST: i32 = 0x4;
-const RTF_STATIC: i32 = 0x800;
+pub(crate) const RTF_STATIC: i32 = 0x800;
+/// `RTF_CLONING`: the kernel makes a route of its own for each neighbour
+/// the route reaches.
+pub(crate) const RTF_CLONING: i32 = 0x100;
 /// `RTF_LLINFO` and `RTF_WASCLONED`: routes the system makes for its
 /// neighbours on a link and for each destination it sends to. A clone
 /// keeps the flags of the route it came from, the crate's marks included,
@@ -226,6 +230,24 @@ pub(crate) fn route_message(kind: u8, dst: Prefix, via: Via, flags: i32, seq: i3
     m.resize(HEADER, 0);
     m.extend_from_slice(&body);
     m
+}
+
+/// Names `address`, one of the interface's, as the source of what takes the
+/// route a message of [`route_message`] adds.
+pub(crate) fn set_source(message: &mut Vec<u8>, address: IpAddr) {
+    let Some(addrs) = i32_at(message, 12).filter(|a| a & RTA_IFA == 0) else {
+        return;
+    };
+    // The last of the addresses, as their order is that of their bits.
+    let s = sockaddr(address);
+    let end = message.len() + round(s.len());
+    let Ok(len) = u16::try_from(end) else {
+        return;
+    };
+    message.extend_from_slice(&s);
+    message.resize(end, 0);
+    message[..2].copy_from_slice(&len.to_ne_bytes());
+    message[12..16].copy_from_slice(&(addrs | RTA_IFA).to_ne_bytes());
 }
 
 /// Sets the MTU of the route a message of [`route_message`] adds or

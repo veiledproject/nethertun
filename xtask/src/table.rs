@@ -274,6 +274,11 @@ const ROWS: &[(&str, &str, Option<[Cell; 5]>)] = &[
         Some([Y, y("macwatch"), Y, y("tunreserve"), y("tunreserve")]),
     ),
     (
+        "Choose whether the interface's network comes before the machine's",
+        "PreferNetworks",
+        Some([Y, Y, Y, Y, Y]),
+    ),
+    (
         "Give a route to the sockets bound to the interface alone",
         "ScopeRoutes",
         Some([

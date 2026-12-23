@@ -573,6 +573,73 @@ pub(crate) fn reserve_routes() {
     );
 }
 
+pub(crate) fn prefer_networks() {
+    let alone = own(159).with_network_preference(Preference::Reserve);
+    check(
+        Capability::PreferNetworks,
+        || {
+            // An address in a network the machine is in already: its own
+            // where it has one, and the test's where it has none.
+            let theirs = system::addresses().unwrap().into_iter().find(|a| {
+                let ip = a.address.address();
+                ip.is_ipv4() && !ip.is_loopback() && a.address.prefix_len() < 31
+            });
+            let beside = (theirs.is_none() && !handed())
+                .then(|| Tun::create(&config("nt-c160").with_address(prefix(160, 5))).unwrap());
+            let theirs = theirs
+                .map(|a| a.address)
+                .or(beside.is_some().then(|| prefix(160, 5)));
+            if let Some(a) = theirs {
+                let net = a.network();
+                let v4 = match a.address() {
+                    IpAddr::V4(v4) => v4,
+                    IpAddr::V6(_) => panic!("an IPv4 address was asked for: {a}"),
+                };
+                // Another host of it, whichever the machine is.
+                let near = std::net::Ipv4Addr::from(u32::from(v4) ^ 1);
+                let near = nethertun::Prefix::new(near.into(), a.prefix_len()).unwrap();
+                let tun = Tun::create(
+                    &config("nt-c159")
+                        .with_address(near)
+                        .with_network_preference(Preference::Reserve),
+                )
+                .unwrap();
+                assert!(
+                    route::list().unwrap().iter().any(|r| r.index != tun.index()
+                        && !r.route.is_scoped()
+                        && r.route.destination() == net),
+                    "the machine's route to {net} went: {:?}",
+                    route::list().unwrap()
+                );
+                if handed() {
+                    assert!(
+                        !holds(tun.index(), &net.to_string()),
+                        "the tunnel took the machine's network {net}"
+                    );
+                } else {
+                    let far = std::net::Ipv4Addr::from(u32::from(v4) ^ 2);
+                    assert!(
+                        leaves_from(far.into(), a.address()),
+                        "the machine's network is reached from {:?}",
+                        source_to(far.into())
+                    );
+                }
+            } else {
+                skip_part("the machine's own network: the device has none");
+            }
+            drop(beside);
+            // Where nothing else leads there, the interface's is taken.
+            let tun = Tun::create(&alone).unwrap();
+            assert!(
+                enters(&tun, &ip(at(159, 9)).to_string(), "alone"),
+                "the network alone was not taken"
+            );
+            assert_eq!(tun.config(), alone);
+        },
+        || Tun::create(&alone),
+    );
+}
+
 pub(crate) fn scope_routes() {
     let scoped = own(116).with_route(route_to(FAR_NET).with_scope());
     check(

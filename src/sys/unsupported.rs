@@ -187,7 +187,7 @@ impl Interface {
         Err(unsupported("an interface"))
     }
 
-    pub(crate) fn add_address(&self, _: Prefix) -> io::Result<()> {
+    pub(crate) fn add_address(&self, _: Prefix, _: bool) -> io::Result<()> {
         Err(unsupported("an interface"))
     }
 

@@ -3036,3 +3036,59 @@ fn a_service_that_may_open_netlink_sockets_alone_changes_routes() {
         .status();
     assert!(done.unwrap().success());
 }
+
+/// A native TAP interface answers ARP for its own address and for no other
+/// of the machine's, and asks from its own.
+#[test]
+#[ignore = "changes the machine"]
+fn a_native_tap_tells_of_its_own_addresses_alone() {
+    if !in_container() {
+        return;
+    }
+    let config = |name: &str, address: &str| {
+        Config::new(name)
+            .with_tap_mode(TapMode::Native)
+            .with_address(address.parse().unwrap())
+    };
+    let _other = Tap::create(&config("nt-arp1", "10.77.1.5/24")).unwrap();
+    let tap = Tap::create(&config("nt-arp0", "10.77.0.5/24")).unwrap();
+    let setting =
+        |s: &str| std::fs::read_to_string(format!("/proc/sys/net/ipv4/conf/nt-arp0/{s}")).unwrap();
+    if std::env::var_os("NETHERTUN_READ_ONLY_SETTINGS").is_some() {
+        assert_eq!(setting("arp_ignore").trim(), "0");
+        return;
+    }
+    assert_eq!(setting("arp_ignore").trim(), "1");
+    assert_eq!(setting("arp_announce").trim(), "2");
+    let asked = |target: [u8; 4]| {
+        let peer = [2, 0, 0, 0, 0, 9];
+        let mut f = vec![0xff; 6];
+        f.extend_from_slice(&peer);
+        f.extend_from_slice(&[8, 6, 0, 1, 8, 0, 6, 4, 0, 1]);
+        f.extend_from_slice(&peer);
+        f.extend_from_slice(&[10, 77, 0, 9]);
+        f.extend_from_slice(&[0; 6]);
+        f.extend_from_slice(&target);
+        tap.write(&f).unwrap();
+        let mut buf = [0; 2000];
+        let end = std::time::Instant::now() + Duration::from_secs(1);
+        while std::time::Instant::now() < end {
+            if tap.readable(Duration::from_millis(100)).unwrap() {
+                let n = tap.read(&mut buf).unwrap();
+                if n >= 42 && buf[12..14] == [8, 6] && buf[20..22] == [0, 2] {
+                    assert_eq!(buf[28..32], target);
+                    return true;
+                }
+            }
+        }
+        false
+    };
+    assert!(
+        asked([10, 77, 0, 5]),
+        "it did not answer for its own address"
+    );
+    assert!(
+        !asked([10, 77, 1, 5]),
+        "it answered for another interface's"
+    );
+}

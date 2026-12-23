@@ -34,7 +34,7 @@ use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
-use crate::config::{Prefix, Route, Tag};
+use crate::config::{Preference, Prefix, Route, Tag};
 use crate::iface::Live;
 use crate::state::lock;
 
@@ -65,6 +65,8 @@ pub(crate) struct Advertised {
     /// [`crate::RouterAdvertisements::Ignore`].
     ignoring: AtomicBool,
     tag: Mutex<Option<Tag>>,
+    /// The preference of the routes taken.
+    preference: Mutex<Option<Preference>>,
     /// The destinations of the routes the program described, which no
     /// advertisement takes or removes.
     described: Mutex<Vec<Prefix>>,
@@ -390,6 +392,7 @@ impl Advertised {
             shortest: AtomicU16::new(OFF),
             ignoring: AtomicBool::new(false),
             tag: Mutex::new(None),
+            preference: Mutex::new(None),
             described: Mutex::new(Vec::new()),
             apply,
             held,
@@ -461,6 +464,58 @@ impl Advertised {
                 Err(e) => {
                     failed.get_or_insert(e);
                 }
+            }
+        }
+        if let Err(e) = self.reorder(seen, withdrawn) {
+            failed.get_or_insert(e);
+        }
+        failed.map_or(Ok(()), Err)
+    }
+
+    /// Has the routes taken from now on carry `preference`; those taken
+    /// before follow at the next [`Advertised::set`].
+    pub(crate) fn prefer(&self, preference: Option<Preference>) {
+        *self
+            .preference
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = preference;
+    }
+
+    fn preference(&self) -> Option<Preference> {
+        *self
+            .preference
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Adds each route taken with another preference than the interface's
+    /// again with that one, in the turn at changing them. One that cannot
+    /// be is added to `withdrawn`, with `seen`, the last advertisement
+    /// written before.
+    fn reorder(&self, seen: u64, withdrawn: &mut Vec<Withdrawn>) -> crate::Result<()> {
+        let preference = self.preference();
+        let others: Vec<Taken> = lock()
+            .taken
+            .iter()
+            .filter(|t| Weak::ptr_eq(&t.4, &self.me) && t.2.preference() != preference)
+            .cloned()
+            .collect();
+        let mut failed = None;
+        for (_, tag, old, ends, ..) in others {
+            if let Err(e) = (self.apply)(&old, false, tag) {
+                failed.get_or_insert(e);
+                continue;
+            }
+            self.forget(&old);
+            let new = old.held_preference(preference);
+            let added = match self.keep(tag, new, ends) {
+                Ok(()) => (self.apply)(&new, true, tag).inspect_err(|_| self.forget(&new)),
+                Err(Refusal::Retired) => continue,
+                Err(e) => Err(e.error(&new)),
+            };
+            if let Err(e) = added {
+                withdrawn.push((tag, old, ends, seen));
+                failed.get_or_insert(e);
             }
         }
         failed.map_or(Ok(()), Err)
@@ -536,7 +591,9 @@ impl Advertised {
     fn named_since(&self, route: &Route, seen: u64) -> Since {
         let named = self.named.lock().unwrap_or_else(PoisonError::into_inner);
         let (all, floor) = &*named;
-        match all.iter().find(|(r, _, _)| r == route) {
+        // Named as advertised, without the preference it is taken with.
+        let route = route.held_preference(None);
+        match all.iter().find(|(r, _, _)| *r == route) {
             Some((_, n, ends)) if *n > seen => Since::Gave(*ends),
             Some(_) => Since::Not,
             None if *floor > seen => Since::Unknown,
@@ -606,6 +663,7 @@ impl Advertised {
             return true;
         }
         let tag = *self.tag.lock().unwrap_or_else(PoisonError::into_inner);
+        let preference = self.preference();
         let described = self
             .described
             .lock()
@@ -614,6 +672,8 @@ impl Advertised {
         for n in named {
             let route = Route::new(n.prefix).with_gateway(IpAddr::V6(router));
             let ours = self.owns(&route);
+            // A route taken already is refreshed and withdrawn as taken.
+            let route = ours.map_or(route.held_preference(preference), |(r, _)| r);
             if n.lifetime == 0 {
                 // Only a route an advertisement gave goes with one, whatever
                 // the interface takes now; it stays kept where its removal

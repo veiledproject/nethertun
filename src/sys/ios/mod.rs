@@ -40,6 +40,7 @@ pub(crate) fn supported(capability: Capability) -> bool {
         | Capability::UpdateWhileRunning
         | Capability::PreferRoutes
         | Capability::ReserveRoutes
+        | Capability::PreferNetworks
         | Capability::ScopeRoutes
         | Capability::SetRouteMtus
         | Capability::IgnoreAdvertisements
@@ -312,8 +313,8 @@ impl Interface {
         Ok(())
     }
 
-    pub(crate) fn add_address(&self, address: Prefix) -> io::Result<()> {
-        self.0.add_address(address)
+    pub(crate) fn add_address(&self, address: Prefix, bare: bool) -> io::Result<()> {
+        self.0.add_address(address, bare)
     }
 
     pub(crate) fn remove_address(&self, address: Prefix) -> io::Result<()> {
