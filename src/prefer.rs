@@ -342,17 +342,19 @@ pub(crate) fn to(route: &Route) -> Vec<(u32, Route, Option<Preference>)> {
 }
 
 /// Returns the tag of a route of the program's through interface `index` that
-/// takes `gateway` as a neighbour on the link, where there is one.
+/// takes `gateway` as a neighbour on the link, where there is one: a tag other
+/// than `tag` first, and that of a route without one last.
 #[cfg_attr(
     not(target_os = "macos"),
     expect(dead_code, reason = "macOS alone gives such a gateway a route")
 )]
-pub(crate) fn needs_host_of(index: u32, gateway: std::net::IpAddr) -> Option<u8> {
+pub(crate) fn needs_host_of(index: u32, gateway: std::net::IpAddr, tag: u8) -> Option<u8> {
     lock()
         .routes
         .iter()
-        .find(|(i, r, _, _)| *i == index && r.is_onlink() && r.gateway() == Some(gateway))
-        .map(|(_, _, _, tag)| *tag)
+        .filter(|(i, r, _, _)| *i == index && r.is_onlink() && r.gateway() == Some(gateway))
+        .map(|(_, _, _, t)| *t)
+        .max_by_key(|t| (*t != crate::iface::UNTAGGED, *t != tag))
 }
 
 /// Returns every route the crate added, with its interface and

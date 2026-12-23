@@ -160,6 +160,11 @@ fn end(n: u8) {
     gates().ended[usize::from(n)] = true;
 }
 
+/// Returns whether the tag `tag` has ended.
+pub(crate) fn ended(tag: Option<Tag>) -> bool {
+    tag.is_some_and(|t| gates().ended[usize::from(t.get())])
+}
+
 /// Waits until `end` that no call with the tag `n` is in progress on another
 /// thread.
 fn alone(n: u8, end: Instant) -> Result<()> {
@@ -231,6 +236,8 @@ pub(crate) fn undo(tag: Tag) -> Result<()> {
     for made in &marked {
         made.closing();
     }
+    // A waker that undoes the tag inside a drop waits here with the drop still
+    // counted, which the one whose turn it is waits for: that ends with `WAIT`.
     let _turn = TURNS[usize::from(n)]
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
@@ -244,17 +251,23 @@ pub(crate) fn undo(tag: Tag) -> Result<()> {
         return first.0.map_or(Ok(()), Err);
     }
     // Those above, whose devices have ended, and those a call made meanwhile.
-    for made in marked.iter().chain(&crate::iface::marked(tag)) {
-        first.of(made.close());
-    }
-    drop(marked);
+    // Each is tried once: one that will not go takes seconds to say so.
+    let mut tried = Vec::new();
+    let mut close = |all: Vec<crate::iface::Made>, first: &mut First| {
+        for made in all {
+            if !tried.iter().any(|t| made.is(t)) {
+                tried.push(made.id());
+                first.of(made.close());
+            }
+        }
+    };
+    close(marked, &mut first);
+    close(crate::iface::marked(tag), &mut first);
     // An interface the program let go of meanwhile is not among those above,
     // and what it takes back is this run's too.
     first.of(alone(n, until));
     // Those a waker made while the ones above closed.
-    for made in crate::iface::marked(tag) {
-        first.of(made.close());
-    }
+    close(crate::iface::marked(tag), &mut first);
     let (resolvers, addresses) = crate::state::with_tag(n);
     for (index, route) in crate::prefer::with_tag(n) {
         first.of(crate::route::remove(index, &route, Some(tag)));

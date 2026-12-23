@@ -53,7 +53,8 @@ macro_rules! interface_handle {
             /// - [`crate::ErrorKind::InvalidInput`] where `config` names another
             ///   interface or, for a TAP interface, asks for the other
             ///   [`crate::TapMode`];
-            /// - [`crate::ErrorKind::Stopped`] where the interface was closed;
+            /// - [`crate::ErrorKind::Stopped`] where the interface was closed, or
+            ///   [`crate::Tag::undo`] undoes its tag or that of `config`;
             /// - [`crate::ErrorKind::Refused`] where it names a route the program
             ///   added through the interface with [`crate::route::add`] under
             ///   another tag, or, on Linux, where the calling thread is in

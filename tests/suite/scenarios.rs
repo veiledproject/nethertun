@@ -514,6 +514,32 @@ pub(crate) fn undoing_a_tag_leaves_an_interface_given_another() {
         assert!(tap.mac().is_ok());
         tap.close().unwrap();
     }
+    // At the same time, one of the two comes first: the interface is the new
+    // tag's and works, or it is gone and the change says so.
+    for (n, first) in (160..166).enumerate() {
+        let (old, new) = (Tag::new(first).unwrap(), Tag::new(173).unwrap());
+        let described = config("nt-s76").with_address(prefix(76, 5)).with_tag(old);
+        let tun = Tun::create(&described).unwrap();
+        let moved = described.with_tag(new);
+        let applied = std::thread::scope(|s| {
+            let applies = s.spawn(|| tun.apply(&moved));
+            std::thread::sleep(Duration::from_millis(2 * n as u64));
+            old.undo().unwrap();
+            applies.join().unwrap()
+        });
+        match applied {
+            Ok(()) => {
+                tun.readable(Duration::ZERO).unwrap();
+                tun.apply(&moved).unwrap();
+            }
+            Err(e) => {
+                assert_eq!(e.kind(), ErrorKind::Stopped, "{e}");
+                let e = tun.readable(Duration::ZERO).unwrap_err();
+                assert_eq!(e.kind(), ErrorKind::Stopped, "{e}");
+            }
+        }
+        tun.close().unwrap();
+    }
 }
 
 /// Returns a socket of the version of `to`, whose datagrams no router passes

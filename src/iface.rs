@@ -60,6 +60,19 @@ impl Made {
     /// Has every read, write and wait on the interface end.
     pub(crate) fn closing(&self) {
         self.device.closing();
+        // A change in progress, which the undoing waits for, ends sooner.
+        #[cfg(windows)]
+        self.interface.sys.closing();
+    }
+
+    /// Returns what names the interface without holding it.
+    pub(crate) fn id(&self) -> std::sync::Weak<Interface> {
+        Arc::downgrade(&self.interface)
+    }
+
+    /// Returns whether this is the interface that `id` names.
+    pub(crate) fn is(&self, id: &std::sync::Weak<Interface>) -> bool {
+        std::ptr::eq(id.as_ptr(), Arc::as_ptr(&self.interface))
     }
 
     /// Closes the interface, as [`crate::Tun::close`] does.
@@ -1164,7 +1177,18 @@ impl Interface {
             .config
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = config.clone();
-        if let Err(e) = self.check(config) {
+        // An undoing of the tag it had may have ended the device already. Looked
+        // at only once the new tag stands: one that begins later leaves it.
+        let settled = self.check(config).and_then(|()| {
+            if config.tag != current.tag && crate::undo::ended(current.tag) {
+                return Err(Error::new(
+                    ErrorKind::Stopped,
+                    format!("{}: its tag is being undone", self.name()),
+                ));
+            }
+            Ok(())
+        });
+        if let Err(e) = settled {
             let e = self.undo(reached, &undo, e, &withdrawn, before);
             self.still_claimed(&claimed, &current);
             *self

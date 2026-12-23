@@ -437,32 +437,7 @@ pub(crate) fn cleanup(tag: u8) -> io::Result<()> {
         }
     }
     for line in helpers {
-        let removed = match line.split_whitespace().collect::<Vec<_>>().as_slice() {
-            ["helper", gateway, index, name] => match (gateway.parse(), index.parse()) {
-                (Ok(g), Ok(index)) => still(index, name).and_then(|stays| {
-                    if !stays {
-                        return Ok(());
-                    }
-                    // Another route of this process's needs it still: it is
-                    // that route's now, and so is the line.
-                    if let Some(to) = crate::prefer::needs_host_of(index, g) {
-                        return if to == UNTAGGED {
-                            Ok(())
-                        } else {
-                            ledger::add(to, &helper_line(g, index))
-                        };
-                    }
-                    delete(
-                        Prefix::host(g),
-                        Via::Link(u16::try_from(index).unwrap_or(0)),
-                        MARK_HELPER,
-                    )
-                }),
-                _ => Ok(()),
-            },
-            _ => Ok(()),
-        };
-        if let Err(e) = removed.and_then(|()| ledger::remove(tag, &line)) {
+        if let Err(e) = remove_left_helper(tag, &line) {
             failed.get_or_insert(e);
         }
     }
@@ -472,6 +447,31 @@ pub(crate) fn cleanup(tag: u8) -> io::Result<()> {
         }
     }
     failed.map_or(Ok(()), Err)
+}
+
+/// Removes the host route to a gateway that the ledger line `line` of `tag`, a
+/// `helper` one, names, and lets the line go. A route of this process's that
+/// needs it still keeps it.
+fn remove_left_helper(tag: u8, line: &str) -> io::Result<()> {
+    let words: Vec<&str> = line.split_whitespace().collect();
+    if let ["helper", gateway, index, name] = words.as_slice()
+        && let (Ok(g), Ok(index)) = (gateway.parse(), index.parse())
+        && still(index, name)?
+    {
+        match crate::prefer::needs_host_of(index, g, tag) {
+            // One of this tag's that would not go: the next run removes both.
+            Some(to) if to == tag => return Ok(()),
+            Some(UNTAGGED) => {}
+            // It is that route's now, and so is the line.
+            Some(to) => ledger::add(to, &helper_line(g, index))?,
+            None => delete(
+                Prefix::host(g),
+                Via::Link(u16::try_from(index).unwrap_or(0)),
+                MARK_HELPER,
+            )?,
+        }
+    }
+    ledger::remove(tag, line)
 }
 
 /// Puts back the system's route that the ledger line `line` of `tag`, a
