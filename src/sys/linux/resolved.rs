@@ -14,8 +14,10 @@ use std::io;
 use std::net::IpAddr;
 use std::process::Command;
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use crate::Resolvers;
+use crate::resolver::{SystemResolvers, domain_text, unread};
 
 const RESOLVECTL: &str = "/usr/bin/resolvectl";
 
@@ -79,6 +81,97 @@ fn routing(resolvers: &Resolvers) -> Vec<String> {
             .map(|d| format!("~{d}"))
             .collect()
     }
+}
+
+/// How a link looks up names on its local network: over LLMNR and over
+/// Multicast DNS, each as `resolvectl` writes it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct LocalNames([&'static str; 2]);
+
+/// The settings of [`LocalNames`], as `resolvectl` names them.
+const LOCAL_NAMES: [&str; 2] = ["llmnr", "mdns"];
+
+/// How long systemd-resolved has to hear of a new link and hold what it is
+/// told of it: until then it knows no such link, or drops the setting.
+const HEARD: Duration = Duration::from_secs(5);
+
+impl LocalNames {
+    /// Returns the settings of a link that neither asks nor answers.
+    pub(super) fn off() -> LocalNames {
+        LocalNames(["no"; 2])
+    }
+}
+
+/// Reads a mode of [`LocalNames`]: `resolve` asks and does not answer.
+fn mode(said: &str) -> Option<&'static str> {
+    ["yes", "no", "resolve"].into_iter().find(|m| *m == said)
+}
+
+/// Runs `f` until it returns something, for as long as [`HEARD`]: `None`
+/// is a link systemd-resolved has not heard of yet.
+fn once_heard<T>(mut f: impl FnMut() -> io::Result<Option<T>>) -> io::Result<T> {
+    let end = Instant::now() + HEARD;
+    loop {
+        if let Some(out) = f()? {
+            return Ok(out);
+        }
+        if Instant::now() >= end {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "systemd-resolved did not take the setting of the interface",
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Returns `result`, with a link that systemd-resolved does not know as
+/// `None`.
+fn known<T>(result: io::Result<T>) -> io::Result<Option<T>> {
+    match result {
+        Err(e) if e.to_string().contains("not known") => Ok(None),
+        other => other.map(Some),
+    }
+}
+
+/// Reads how the link `index` looks local names up.
+fn local_names_now(index: u32) -> io::Result<LocalNames> {
+    let mut held = LocalNames::off();
+    for (what, to) in LOCAL_NAMES.iter().zip(&mut held.0) {
+        let said = resolvectl(&[(*what).to_string(), index.to_string()])?;
+        *to = listed(index, &said)?
+            .first()
+            .and_then(|m| mode(m))
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("resolvectl said no mode of a link's {what}"),
+                )
+            })?;
+    }
+    Ok(held)
+}
+
+/// Returns how the link `index` looks local names up, once
+/// systemd-resolved has heard of the link.
+pub(super) fn local_names(index: u32) -> io::Result<LocalNames> {
+    once_heard(|| known(local_names_now(index)))
+}
+
+/// Has the link `index` look local names up as `to` says, and reads it
+/// back, once systemd-resolved has heard of the link.
+pub(super) fn set_local_names(index: u32, to: &LocalNames) -> io::Result<()> {
+    once_heard(|| {
+        for (what, mode) in LOCAL_NAMES.iter().zip(to.0) {
+            let args = [(*what).to_string(), index.to_string(), mode.to_string()];
+            if known(resolvectl(&args))?.is_none() {
+                return Ok(None);
+            }
+        }
+        Ok(known(local_names_now(index))?
+            .filter(|now| now == to)
+            .map(drop))
+    })
 }
 
 /// The longest server or domain kept of what a link held.
@@ -265,7 +358,7 @@ fn claims() -> io::Result<std::path::PathBuf> {
 const MAX_CLAIMS: u64 = 1 << 20;
 
 /// How long a change waits for its turn among the processes.
-const TURN: std::time::Duration = std::time::Duration::from_secs(5);
+const TURN: Duration = Duration::from_secs(5);
 
 /// A link's resolvers a process set: the link's index and name, the
 /// process, as [`super::owner`] names it, its tag, and what the link held
@@ -770,9 +863,6 @@ fn apply(index: u32, r: &Resolvers) -> io::Result<Before> {
     Ok(now)
 }
 
-/// The most bytes of `/etc/resolv.conf` read.
-const MAX_RESOLV_CONF: u64 = 64 << 10;
-
 /// Reads a line of `resolvectl dns` or `domain` for every link: `Global:`
 /// and its items, or `Link <index> (<name>):` and its items.
 fn any_line(line: &str) -> Option<(u32, String, Vec<String>)> {
@@ -782,9 +872,12 @@ fn any_line(line: &str) -> Option<(u32, String, Vec<String>)> {
     let (head, items) = line.split_once(':')?;
     let items: Vec<String> = items
         .split_whitespace()
-        .take(MAX_ITEMS)
+        .take(MAX_ITEMS + 1)
         .map(str::to_string)
         .collect();
+    if items.len() > MAX_ITEMS {
+        return None;
+    }
     if head.trim() == "Global" {
         return Some((0, String::new(), items));
     }
@@ -794,91 +887,168 @@ fn any_line(line: &str) -> Option<(u32, String, Vec<String>)> {
     Some((index.parse().ok()?, name.to_string(), items))
 }
 
-/// Returns the name servers the system asks: systemd-resolved's, by link,
-/// or those `/etc/resolv.conf` names where it does not run.
-pub(crate) fn system() -> io::Result<Vec<crate::resolver::SystemResolvers>> {
-    use crate::resolver::SystemResolvers;
-    if !runs() {
-        use std::io::Read;
-        use std::os::unix::fs::OpenOptionsExt;
-        let mut bytes = Vec::new();
-        // Opened without waiting for what is in the file's place, as a
-        // FIFO, and read only where it is a file.
-        let opened = std::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(crate::sys::ledger::NONBLOCK)
-            .open("/etc/resolv.conf");
-        match opened {
-            Ok(f) if f.metadata()?.is_file() => {
-                f.take(MAX_RESOLV_CONF).read_to_end(&mut bytes)?;
-            }
-            Ok(_) => return Ok(Vec::new()),
-            // A machine without the file has no servers to name.
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(e) => return Err(e),
+/// Reads what `resolvectl dns` or `domain` says of every link.
+///
+/// # Errors
+///
+/// Fails where a line cannot be read or is past the bounds.
+fn every_line(said: &str) -> io::Result<Vec<(u32, String, Vec<String>)>> {
+    let mut out = Vec::new();
+    for line in said.lines().filter(|l| !l.trim().is_empty()) {
+        if out.len() == MAX_LINKS {
+            return Err(io::Error::other(
+                "resolvectl listed more links than its bound",
+            ));
         }
-        // A byte that is not UTF-8, as in a comment, or a character the
-        // bound cut, spoils its line alone.
-        let text = String::from_utf8_lossy(&bytes);
-        let servers: Vec<IpAddr> = text
-            .lines()
-            .filter_map(|l| l.trim().strip_prefix("nameserver"))
-            .filter_map(|s| s.split_whitespace().next()?.split('%').next()?.parse().ok())
-            .take(MAX_ITEMS)
-            .collect();
-        return Ok(if servers.is_empty() {
-            Vec::new()
-        } else {
-            vec![SystemResolvers {
-                interface: String::new(),
-                index: 0,
-                servers,
-                domains: Vec::new(),
-            }]
+        out.push(any_line(line).ok_or_else(|| unread("resolvectl's line", line))?);
+    }
+    Ok(out)
+}
+
+/// The most bytes of `/etc/resolv.conf` read, and the most links.
+const MAX_RESOLV_CONF: u64 = 64 << 10;
+const MAX_LINKS: usize = 4096;
+
+/// Reads the servers a `resolv.conf` names, in order.
+///
+/// # Errors
+///
+/// Fails where a server the system's lookups take cannot be read: they take
+/// an IPv4 address in the short forms of `inet_aton` too, such as `10.1`,
+/// and pass over what is no address at all.
+fn conf_servers(text: &str) -> io::Result<Vec<IpAddr>> {
+    let mut servers = Vec::new();
+    for named in text
+        .lines()
+        .filter_map(|l| l.trim_start().strip_prefix("nameserver"))
+        .filter(|rest| rest.starts_with([' ', '\t']))
+        .filter_map(|rest| rest.split_whitespace().next())
+    {
+        let address = named.split('%').next().unwrap_or_default();
+        match address.parse() {
+            Ok(a) if servers.len() < MAX_ITEMS => servers.push(a),
+            Ok(_) => {
+                return Err(io::Error::other(
+                    "/etc/resolv.conf names more servers than the crate reads",
+                ));
+            }
+            Err(_)
+                if address.starts_with(|c: char| c.is_ascii_digit())
+                    && address
+                        .bytes()
+                        .all(|b| b.is_ascii_hexdigit() || b == b'.' || b == b'x' || b == b'X') =>
+            {
+                return Err(unread("the server of /etc/resolv.conf", named));
+            }
+            Err(_) => {}
+        }
+    }
+    Ok(servers)
+}
+
+/// Reads the servers `/etc/resolv.conf` names; none where there is no such
+/// file.
+fn conf() -> io::Result<Vec<IpAddr>> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut bytes = Vec::new();
+    // Opened without waiting for what is in the file's place, as a
+    // FIFO, and read only where it is a file.
+    let opened = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(crate::sys::ledger::NONBLOCK)
+        .open("/etc/resolv.conf");
+    match opened {
+        Ok(f) if f.metadata()?.is_file() => {
+            f.take(MAX_RESOLV_CONF + 1).read_to_end(&mut bytes)?;
+        }
+        Ok(_) => return Ok(Vec::new()),
+        // A machine without the file has no servers to name.
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    }
+    if bytes.len() as u64 > MAX_RESOLV_CONF {
+        return Err(io::Error::other(
+            "/etc/resolv.conf is longer than the crate reads",
+        ));
+    }
+    // A byte that is not UTF-8, as in a comment, spoils its line alone.
+    conf_servers(&String::from_utf8_lossy(&bytes))
+}
+
+/// The addresses systemd-resolved answers at itself, which its own
+/// `resolv.conf` names.
+const STUBS: [IpAddr; 2] = [
+    IpAddr::V4(std::net::Ipv4Addr::new(127, 0, 0, 53)),
+    IpAddr::V4(std::net::Ipv4Addr::new(127, 0, 0, 54)),
+];
+
+/// Returns the name servers the system asks: systemd-resolved's, by link,
+/// and those `/etc/resolv.conf` names beside them. A program that reads the
+/// file itself asks those, and systemd-resolved takes them up a moment after
+/// the file changes.
+pub(crate) fn system() -> io::Result<Vec<SystemResolvers>> {
+    let mut out = if runs() {
+        links_servers(
+            &resolvectl(&["dns".to_string()])?,
+            &resolvectl(&["domain".to_string()])?,
+        )?
+    } else {
+        Vec::new()
+    };
+    let mut servers = conf()?;
+    if runs() {
+        servers.retain(|s| !STUBS.contains(s) && !out.iter().any(|r| r.servers.contains(s)));
+    }
+    if !servers.is_empty() {
+        out.push(SystemResolvers {
+            interface: String::new(),
+            index: 0,
+            servers,
+            domains: Vec::new(),
         });
     }
-    let dns = resolvectl(&["dns".to_string()])?;
-    let domain = resolvectl(&["domain".to_string()])?;
-    let domains: Vec<(u32, Vec<String>)> = domain
-        .lines()
-        .take(MAX_ITEMS)
-        .filter_map(any_line)
-        .map(|(i, _, items)| (i, items))
-        .collect();
-    Ok(dns
-        .lines()
-        .take(MAX_ITEMS)
-        .filter_map(any_line)
-        .filter_map(|(index, interface, items)| {
-            let servers: Vec<IpAddr> = items.iter().filter_map(|s| server(s)).collect();
-            if servers.is_empty() {
-                return None;
-            }
-            // `~.` routes every name; other domains, with or without `~`,
-            // are names the link answers for.
-            let listed = domains
+    Ok(out)
+}
+
+/// Returns the servers of each link, from what `resolvectl dns` and
+/// `resolvectl domain` said.
+fn links_servers(dns: &str, domain: &str) -> io::Result<Vec<SystemResolvers>> {
+    let domains = every_line(domain)?;
+    let mut out = Vec::new();
+    for (index, interface, items) in every_line(dns)? {
+        let servers = items
+            .iter()
+            .map(|s| server(s).ok_or_else(|| unread("resolvectl's server", s)))
+            .collect::<io::Result<Vec<IpAddr>>>()?;
+        if servers.is_empty() {
+            continue;
+        }
+        // `~.` routes every name; other domains, with or without `~`,
+        // are names the link answers for.
+        let listed = domains
+            .iter()
+            .find(|(i, _, _)| *i == index)
+            .map_or(&[][..], |(_, _, d)| d);
+        let domains = if listed.iter().any(|d| d == "~.") {
+            Vec::new()
+        } else {
+            listed
                 .iter()
-                .find(|(i, _)| *i == index)
-                .map(|(_, d)| d.clone())
-                .unwrap_or_default();
-            let every = listed.iter().any(|d| d == "~.");
-            let domains = if every {
-                Vec::new()
-            } else {
-                listed
-                    .iter()
-                    .map(|d| d.trim_start_matches('~').to_string())
-                    .filter(|d| crate::config::domain_ok(d))
-                    .collect()
-            };
-            Some(SystemResolvers {
-                interface,
-                index,
-                servers,
-                domains,
-            })
-        })
-        .collect())
+                .map(|d| {
+                    domain_text(d.trim_start_matches('~'))
+                        .ok_or_else(|| unread("resolvectl's domain", d))
+                })
+                .collect::<io::Result<_>>()?
+        };
+        out.push(SystemResolvers {
+            interface,
+            index,
+            servers,
+            domains,
+        });
+    }
+    Ok(out)
 }
 
 /// Returns the items `resolvectl dns` or `domain` lists for the link
@@ -1014,6 +1184,55 @@ mod tests {
         for bad in ["", "Link x (a): b", "Link 7 a: b", "Link 7 (a b", "nothing"] {
             assert_eq!(any_line(bad), None, "{bad:?}");
         }
+    }
+
+    #[test]
+    fn a_server_that_cannot_be_read_is_told() {
+        let dns = "Global:\nLink 7 (nt0): 10.7.0.53 fd00::53%7\nLink 8 (nt1):\n";
+        let domain = "Global: lan\nLink 7 (nt0): ~corp.example _tcp.local\n";
+        let all = links_servers(dns, domain).unwrap();
+        assert_eq!(all.len(), 1);
+        assert_eq!((all[0].index, all[0].servers.len()), (7, 2));
+        assert_eq!(all[0].domains, ["corp.example", "_tcp.local"]);
+        let every = links_servers(dns, "Link 7 (nt0): ~. lan\n").unwrap();
+        assert_eq!(every[0].domains, Vec::<String>::new());
+        for bad in [
+            "Link 7 (nt0): 10.7.0.53 what".to_string(),
+            "Link 7 (nt0) 10.7.0.53".to_string(),
+            format!("Link 7 (nt0): {}", "10.7.0.53 ".repeat(MAX_ITEMS + 1)),
+            "Link 7 (nt0): 10.7.0.53\n".repeat(MAX_LINKS + 1),
+        ] {
+            assert!(links_servers(&bad, domain).is_err());
+        }
+        for n in 0..dns.len() {
+            let _ = links_servers(&dns[..n], domain);
+            let _ = links_servers(dns, &domain[..n.min(domain.len())]);
+        }
+    }
+
+    #[test]
+    fn the_servers_of_a_file_are_those_the_system_takes() {
+        let read = |t: &str| {
+            conf_servers(t).map(|s| s.iter().map(ToString::to_string).collect::<Vec<_>>())
+        };
+        let some = |all: &[&str]| -> Vec<String> { all.iter().map(ToString::to_string).collect() };
+        assert_eq!(
+            read("# x\nnameserver 10.7.0.53 y\n nameserver\tfe80::1%eth0\noptions x\n").unwrap(),
+            some(&["10.7.0.53", "fe80::1"])
+        );
+        // What the system passes over is no server of its.
+        assert_eq!(
+            read("nameserver\nnameserver what\nnameservers 10.0.0.1\n").unwrap(),
+            some(&[])
+        );
+        // What it takes and the crate cannot read is told.
+        for bad in ["10.1", "010.0.0.1", "0x0a000001"] {
+            assert!(
+                conf_servers(&format!("nameserver {bad}\n")).is_err(),
+                "{bad}"
+            );
+        }
+        assert!(conf_servers(&"nameserver 10.0.0.1\n".repeat(MAX_ITEMS + 1)).is_err());
     }
 
     #[test]

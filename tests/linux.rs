@@ -6,7 +6,7 @@
 
 use std::net::{IpAddr, UdpSocket};
 use std::process::Command;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use nethertun::route::{self, Watch};
 use nethertun::rule::{self, Rule};
@@ -256,8 +256,8 @@ fn a_device_is_handed_to_another_process() {
             }
             panic!("the interface never went quiet")
         });
-        let until = std::time::Instant::now() + Duration::from_secs(1);
-        while !read.is_finished() && std::time::Instant::now() < until {
+        let until = Instant::now() + Duration::from_secs(1);
+        while !read.is_finished() && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(10));
         }
         if !read.is_finished() {
@@ -1166,9 +1166,9 @@ fn a_ledger_longer_than_the_crate_writes_is_moved_aside() {
 /// Reads what a non-blocking `tap` holds until the first failure, within
 /// a deadline, and checks that the failure says it ran dry.
 fn ran_dry(tap: &Tap, buf: &mut [u8]) {
-    let end = std::time::Instant::now() + Duration::from_secs(5);
+    let end = Instant::now() + Duration::from_secs(5);
     loop {
-        assert!(std::time::Instant::now() < end, "the device never ran dry");
+        assert!(Instant::now() < end, "the device never ran dry");
         if let Err(e) = tap.read(buf) {
             assert_eq!(e.kind(), ErrorKind::WouldBlock, "{e}");
             return;
@@ -1695,7 +1695,7 @@ fn a_device_whose_interface_went_says_so() {
     let tun = Tun::create(&Config::new("nt-went0")).unwrap();
     ip(&["link", "del", "nt-went0"]);
     // The reader is told at once, and does not wait for a packet.
-    let began = std::time::Instant::now();
+    let began = Instant::now();
     let e = loop {
         match tun.read(&mut [0; 2000]) {
             // What the system had sent before.
@@ -2163,7 +2163,7 @@ fn a_route_addition_waits_once_and_leaves_no_claim() {
         .open(records().join(".routes"))
         .unwrap();
     file.lock().unwrap();
-    let start = std::time::Instant::now();
+    let start = Instant::now();
     let error = route::add(a.index(), &r, None).unwrap_err();
     file.unlock().unwrap();
     assert_eq!(error.kind(), ErrorKind::TimedOut, "{error}");
@@ -3119,8 +3119,8 @@ fn a_native_tap_tells_of_its_own_addresses_alone() {
         f.extend_from_slice(&target);
         tap.write(&f).unwrap();
         let mut buf = [0; 2000];
-        let end = std::time::Instant::now() + Duration::from_secs(1);
-        while std::time::Instant::now() < end {
+        let end = Instant::now() + Duration::from_secs(1);
+        while Instant::now() < end {
             if tap.readable(Duration::from_millis(100)).unwrap() {
                 let n = tap.read(&mut buf).unwrap();
                 if n >= 42 && buf[12..14] == [8, 6] && buf[20..22] == [0, 2] {
@@ -3291,4 +3291,143 @@ fn a_routing_rule_another_program_removed_comes_back() {
     drop(a);
     drop(b);
     assert!(!rules().0.contains("from all lookup 1448"), "{:?}", rules());
+}
+
+/// Returns the answer to an LLMNR query for this machine's own name that a
+/// neighbour sends into `tap`, or `None` where none comes within `wait`.
+fn llmnr_answer(tap: &Tap, wait: Duration) -> Option<Vec<u8>> {
+    let host = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap();
+    let host = host.trim().split('.').next().unwrap().to_string();
+    let mut dns = vec![0x12, 0x34, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0];
+    dns.push(u8::try_from(host.len()).unwrap());
+    dns.extend(host.as_bytes());
+    dns.extend([0, 0, 1, 0, 1]);
+    let (from, to) = ([10, 73, 0, 9], [224, 0, 0, 252]);
+    let mac = [2, 0, 0, 0, 0, 9];
+    let udp_len = u16::try_from(8 + dns.len()).unwrap();
+    let mut ip = vec![0x45, 0];
+    ip.extend((20 + udp_len).to_be_bytes());
+    ip.extend([0, 0, 0, 0, 1, 17, 0, 0]);
+    ip.extend(from);
+    ip.extend(to);
+    let sum: u32 = ip
+        .chunks(2)
+        .map(|c| u32::from(u16::from_be_bytes([c[0], c[1]])))
+        .sum();
+    let sum = !u16::try_from((sum & 0xffff) + (sum >> 16)).unwrap();
+    ip[10..12].copy_from_slice(&sum.to_be_bytes());
+    let mut frame = vec![0x01, 0x00, 0x5e, 0, 0, 252];
+    frame.extend(mac);
+    frame.extend([8, 0]);
+    frame.extend(ip);
+    frame.extend(5355u16.to_be_bytes());
+    frame.extend(5355u16.to_be_bytes());
+    frame.extend(udp_len.to_be_bytes());
+    // No checksum, which IPv4 allows.
+    frame.extend([0, 0]);
+    frame.extend(dns);
+    let end = Instant::now() + wait;
+    let mut next = Instant::now();
+    let mut buf = vec![0; 2000];
+    while Instant::now() < end {
+        if Instant::now() >= next {
+            tap.write(&frame).unwrap();
+            next = Instant::now() + Duration::from_millis(500);
+        }
+        if !tap.readable(Duration::from_millis(100)).unwrap() {
+            continue;
+        }
+        let n = tap.read(&mut buf).unwrap();
+        let f = &buf[..n];
+        if n >= 42 && f[12..14] == [8, 6] && f[20..22] == [0, 1] && f[38..42] == from {
+            // The machine looks for the neighbour to answer it.
+            let mut reply = f[6..12].to_vec();
+            reply.extend(mac);
+            reply.extend([8, 6, 0, 1, 8, 0, 6, 4, 0, 2]);
+            reply.extend(mac);
+            reply.extend(from);
+            reply.extend(&f[22..32]);
+            tap.write(&reply).unwrap();
+        } else if n > 44 && f[12..14] == [8, 0] && f[42..44] == [0x12, 0x34] && f[44] & 0x80 != 0 {
+            // An answer to the query's ID, not a query of the machine's own.
+            return Some(f.to_vec());
+        }
+    }
+    None
+}
+
+/// The machine tells its name to nobody on an interface without lookups of
+/// local names, with resolvers and without.
+#[test]
+#[ignore = "changes the machine: run by `cargo xtask linux`"]
+fn an_interface_without_local_names_answers_for_none() {
+    if !in_container() {
+        return;
+    }
+    if std::env::var_os("NETHERTUN_RESOLVED").is_none() {
+        eprintln!(
+            "skipped: needs systemd-resolved, in the second container of `cargo xtask linux`"
+        );
+        return;
+    }
+    let plain = Config::new("nt-names0")
+        .with_tap_mode(TapMode::Native)
+        .with_address("10.73.0.5/24".parse().unwrap());
+    let quiet = plain.clone().without_local_names();
+    let wait = Duration::from_secs(10);
+    let tap = Tap::create(&plain).unwrap();
+    assert!(llmnr_answer(&tap, wait).is_some(), "no answer without it");
+    drop(tap);
+    let tap = Tap::create(&quiet).unwrap();
+    let short = Duration::from_secs(3);
+    assert_eq!(llmnr_answer(&tap, short), None);
+    let some = Resolvers::new(["10.73.0.53".parse().unwrap()]).with_domain("corp.example");
+    tap.apply(&quiet.clone().with_resolvers(some)).unwrap();
+    assert_eq!(llmnr_answer(&tap, short), None, "with resolvers");
+    // Another program turns it on, and `apply` puts it right.
+    let link = tap.index().to_string();
+    let said = |what: &str| resolvectl(&[what, &link]);
+    resolvectl(&["llmnr", &link, "yes"]);
+    assert!(said("llmnr").contains("yes"));
+    tap.apply(&quiet).unwrap();
+    assert!(said("llmnr").ends_with(": no\n") && said("mdns").ends_with(": no\n"));
+    assert_eq!(llmnr_answer(&tap, short), None, "after a repair");
+}
+
+/// The servers of a plain `/etc/resolv.conf` are listed beside those of
+/// systemd-resolved, from the moment the file is written.
+#[test]
+#[ignore = "changes the machine: run by `cargo xtask linux`"]
+fn the_resolvers_of_a_plain_file_are_listed_beside_the_links() {
+    if !in_container() || std::env::var_os("NETHERTUN_RESOLVED").is_none() {
+        return;
+    }
+    let before = std::fs::read("/etc/resolv.conf").unwrap();
+    let servers = || -> Vec<IpAddr> {
+        nethertun::resolver::list()
+            .unwrap()
+            .into_iter()
+            .flat_map(|r| r.servers)
+            .collect()
+    };
+    let mine: IpAddr = "192.168.5.53".parse().unwrap();
+    std::fs::write(
+        "/etc/resolv.conf",
+        "nameserver 192.168.5.53\nnameserver 127.0.0.53\n",
+    )
+    .unwrap();
+    let at_once = servers();
+    std::fs::write("/etc/resolv.conf", "nameserver 10.1\n").unwrap();
+    let unread = nethertun::resolver::list();
+    std::fs::write("/etc/resolv.conf", before).unwrap();
+    assert_eq!(
+        at_once.iter().filter(|s| **s == mine).count(),
+        1,
+        "{at_once:?}"
+    );
+    assert!(
+        !at_once.contains(&"127.0.0.53".parse().unwrap()),
+        "{at_once:?}"
+    );
+    assert_eq!(unread.unwrap_err().kind(), ErrorKind::Other);
 }

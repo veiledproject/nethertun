@@ -862,7 +862,7 @@ pub(crate) fn name_servers() -> io::Result<Vec<crate::resolver::SystemResolvers>
         if r != BUFFER_OVERFLOW {
             check(r)?;
             let bytes: Vec<u8> = list.iter().flat_map(|w| w.to_ne_bytes()).collect();
-            return Ok(adapters(&bytes, list.as_ptr() as usize));
+            return adapters(&bytes, list.as_ptr() as usize);
         }
         size = usize::try_from(len).unwrap_or(usize::MAX);
         if size > MAX_ADAPTERS_SIZE {
@@ -875,9 +875,19 @@ pub(crate) fn name_servers() -> io::Result<Vec<crate::resolver::SystemResolvers>
 }
 
 /// Reads the list of adapters in `list`, which the system wrote at the
-/// address `base`. Its pointers are followed only within the list, and a
-/// list that turns back on itself ends at the bound.
-fn adapters(list: &[u8], base: usize) -> Vec<crate::resolver::SystemResolvers> {
+/// address `base`. Its pointers are followed only within the list.
+///
+/// # Errors
+///
+/// Fails where a pointer leads out of the list, a server cannot be read, or
+/// the list goes on past its bounds, as one that turns back on itself.
+fn adapters(list: &[u8], base: usize) -> io::Result<Vec<crate::resolver::SystemResolvers>> {
+    let bad = |what: &str| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("the system's list of adapters {what}"),
+        )
+    };
     let at = |address: usize, field: usize, len: usize| -> Option<&[u8]> {
         let from = address.checked_sub(base)?.checked_add(field)?;
         list.get(from..from.checked_add(len)?)
@@ -885,22 +895,39 @@ fn adapters(list: &[u8], base: usize) -> Vec<crate::resolver::SystemResolvers> {
     let number = |address, field| -> Option<u32> {
         Some(u32::from_ne_bytes(at(address, field, 4)?.try_into().ok()?))
     };
-    let pointer = |address, field| -> Option<usize> {
-        let p = usize::from_ne_bytes(at(address, field, POINTER)?.try_into().ok()?);
-        (p != 0).then_some(p)
+    // `None` is the null pointer that ends a list.
+    let pointer = |address, field| -> io::Result<Option<usize>> {
+        let p = at(address, field, POINTER)
+            .and_then(|b| b.try_into().ok())
+            .map(usize::from_ne_bytes)
+            .ok_or_else(|| bad("leads out of itself"))?;
+        Ok((p != 0).then_some(p))
     };
-    let server = |entry| -> Option<IpAddr> {
-        let len = usize::try_from(number(entry, DNS_SOCKADDR_LEN)?).ok()?;
-        read_sockaddr(at(pointer(entry, DNS_SOCKADDR)?, 0, len.min(28))?)
+    let server = |entry| -> io::Result<IpAddr> {
+        let address = pointer(entry, DNS_SOCKADDR)?;
+        number(entry, DNS_SOCKADDR_LEN)
+            .and_then(|len| usize::try_from(len).ok())
+            .and_then(|len| read_sockaddr(at(address?, 0, len.min(28))?))
+            .ok_or_else(|| bad("names a server that cannot be read"))
     };
     let mut out = Vec::new();
-    let first = (!list.is_empty()).then_some(base);
-    for a in std::iter::successors(first, |a| pointer(*a, ADAPTER_NEXT)).take(MAX_ADAPTERS) {
-        let servers: Vec<IpAddr> =
-            std::iter::successors(pointer(a, ADAPTER_DNS), |s| pointer(*s, DNS_NEXT))
-                .take(MAX_ADAPTER_SERVERS)
-                .filter_map(server)
-                .collect();
+    let mut next = (!list.is_empty()).then_some(base);
+    let mut seen = 0;
+    while let Some(a) = next {
+        if seen == MAX_ADAPTERS {
+            return Err(bad("is longer than the crate reads"));
+        }
+        seen += 1;
+        next = pointer(a, ADAPTER_NEXT)?;
+        let mut servers: Vec<IpAddr> = Vec::new();
+        let mut entry = pointer(a, ADAPTER_DNS)?;
+        while let Some(s) = entry {
+            if servers.len() == MAX_ADAPTER_SERVERS {
+                return Err(bad("names more servers than the crate reads"));
+            }
+            servers.push(server(s)?);
+            entry = pointer(s, DNS_NEXT)?;
+        }
         // The IPv4 index, or on an adapter without IPv4 the IPv6 one.
         let index = [ADAPTER_INDEX, ADAPTER_INDEX_V6]
             .into_iter()
@@ -909,7 +936,7 @@ fn adapters(list: &[u8], base: usize) -> Vec<crate::resolver::SystemResolvers> {
         let (Some(index), false) = (index, servers.is_empty()) else {
             continue;
         };
-        let alias: Vec<u16> = pointer(a, ADAPTER_ALIAS)
+        let alias: Vec<u16> = pointer(a, ADAPTER_ALIAS)?
             .into_iter()
             .flat_map(|p| (0..256).map_while(move |i| at(p, 2 * i, 2)))
             .map(|c| u16::from_ne_bytes([c[0], c[1]]))
@@ -922,7 +949,7 @@ fn adapters(list: &[u8], base: usize) -> Vec<crate::resolver::SystemResolvers> {
             domains: Vec::new(),
         });
     }
-    out
+    Ok(out)
 }
 
 /// The size of `MIB_IF_ROW2`, and the offsets of its fields the crate
@@ -1201,24 +1228,24 @@ mod tests {
     fn the_name_servers_of_adapters_are_read_within_the_list() {
         const BASE: usize = 0x10_0000;
         let list = adapter_list(BASE, 0);
-        let found = adapters(&list, BASE);
+        let found = adapters(&list, BASE).unwrap();
         assert_eq!(found.len(), 1);
         assert_eq!((found[0].index, found[0].interface.as_str()), (7, "Uplink"));
         assert_eq!(
             found[0].servers,
             ["10.7.0.53", "fd00::53"].map(|s| s.parse::<IpAddr>().unwrap())
         );
-        // One that turns back on itself ends, and a pointer out of the
-        // list is not followed.
-        assert!(adapters(&adapter_list(BASE, BASE), BASE).len() <= MAX_ADAPTERS);
-        assert_eq!(adapters(&adapter_list(BASE, 8), BASE).len(), 1);
-        assert_eq!(adapters(&adapter_list(BASE, usize::MAX), BASE).len(), 1);
+        // One that turns back on itself, or has a pointer out of the list,
+        // is refused: a server left out in silence would pass for none.
+        for next in [BASE, 8, usize::MAX] {
+            assert!(adapters(&adapter_list(BASE, next), BASE).is_err(), "{next}");
+        }
         for n in 0..list.len() {
-            adapters(&list[..n], BASE);
+            let _ = adapters(&list[..n], BASE);
         }
         let mut rng = crate::fuzz::Rng::new(0x6761);
         for _ in 0..crate::fuzz::rounds() {
-            adapters(&crate::fuzz::mutate(&mut rng, &list), BASE);
+            let _ = adapters(&crate::fuzz::mutate(&mut rng, &list), BASE);
         }
         // What the system says of this machine.
         name_servers().unwrap();

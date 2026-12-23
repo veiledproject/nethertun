@@ -158,6 +158,7 @@ pub(crate) fn supported(capability: Capability) -> bool {
             resolved::runs() || resolvconf::usable()
         }
         Capability::SetDomainResolvers
+        | Capability::DisableLocalNames
         | Capability::ReadDomainResolvers
         | Capability::ChangeDomainResolvers => resolved::runs(),
     }
@@ -203,6 +204,7 @@ pub(crate) fn supported(capability: Capability) -> bool {
         Capability::CreateNativeTap
         | Capability::ChooseName
         | Capability::SetInterfaceForwarding
+        | Capability::DisableLocalNames
         | Capability::ReadDomainResolvers
         | Capability::ChangeRoutes
         | Capability::ChangeRouteMtus
@@ -2192,6 +2194,10 @@ pub(crate) struct Interface {
     /// [`Interface::set_router_advertisements`] writes them, `None` for one
     /// that held no number.
     advertisements: Mutex<Option<Vec<Option<String>>>>,
+    /// How systemd-resolved looked local names up on the interface before the
+    /// crate turned that off.
+    #[cfg(target_os = "linux")]
+    local_names: Mutex<Option<resolved::LocalNames>>,
     /// The addresses of the description that the crate made on the
     /// interface: those alone go when the description drops them, or a
     /// change that fails is undone. One the interface held before, such as
@@ -2287,6 +2293,8 @@ impl Interface {
                 index,
                 netlink: None,
                 advertisements: Mutex::new(None),
+                #[cfg(target_os = "linux")]
+                local_names: Mutex::new(None),
                 made: Mutex::new(Vec::new()),
                 handed: Some(android::Tunnel::new(vm, service, name, index, fd, settings)),
             });
@@ -2300,6 +2308,8 @@ impl Interface {
             name: name.to_string(),
             netlink: Some(Mutex::new(Netlink::open()?)),
             advertisements: Mutex::new(None),
+            #[cfg(target_os = "linux")]
+            local_names: Mutex::new(None),
             made: Mutex::new(Vec::new()),
             #[cfg(target_os = "linux")]
             gone: std::sync::atomic::AtomicBool::new(false),
@@ -2608,6 +2618,53 @@ impl Interface {
         // built with `CONFIG_IPV6_ROUTE_INFO`.
         let writes: Vec<(String, &str)> = paths.iter().map(|p| (p.clone(), "0")).collect();
         write_settings(&writes)
+    }
+
+    /// Has systemd-resolved look local names up on the interface, as it did
+    /// before the crate's first change, or with `false` not at all.
+    pub(crate) fn set_local_names(&self, on: bool) -> io::Result<()> {
+        #[cfg(target_os = "linux")]
+        {
+            let mut before = self
+                .local_names
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if on {
+                if let Some(held) = before.as_ref() {
+                    resolved::set_local_names(self.index, held)?;
+                }
+                *before = None;
+                return Ok(());
+            }
+            if before.is_none() {
+                *before = Some(resolved::local_names(self.index)?);
+            }
+            resolved::set_local_names(self.index, &resolved::LocalNames::off())
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = (self, on);
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "an app cannot turn off lookups of local names on its tunnel",
+            ))
+        }
+    }
+
+    /// Returns whether systemd-resolved looks no local name up on the
+    /// interface.
+    #[cfg_attr(
+        target_os = "android",
+        expect(clippy::unnecessary_wraps, reason = "the same signature as Linux")
+    )]
+    pub(crate) fn local_names_off(&self) -> io::Result<bool> {
+        #[cfg(target_os = "linux")]
+        return Ok(resolved::local_names(self.index)? == resolved::LocalNames::off());
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = self;
+            Ok(false)
+        }
     }
 
     /// Sets whether the interface forwards IPv4 and IPv6, and reads each

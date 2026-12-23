@@ -142,6 +142,15 @@ const NOTES: &[(&str, &str)] = &[
         "Where systemd-resolved runs, in the machine's own network namespace alone.",
     ),
     (
+        "winlocal",
+        "Windows can turn LLMNR off for one interface, but not Multicast DNS.",
+    ),
+    ("maclocal", "macOS has no such setting for one interface."),
+    (
+        "applocal",
+        "An app may not change how the system looks names up on its tunnel.",
+    ),
+    (
         "alldns",
         "The system gives every name to a network's DNS servers, whatever its domain.",
     ),
@@ -386,6 +395,17 @@ const ROWS: &[(&str, &str, Option<[Cell; 5]>)] = &[
         "Set forwarding for the interface alone",
         "SetInterfaceForwarding",
         Some([y("linfwd"), x("macfwd"), Y, x("appsetfwd"), x("appsetfwd")]),
+    ),
+    (
+        "Keep the system's local name lookups (LLMNR, Multicast DNS) off the interface",
+        "DisableLocalNames",
+        Some([
+            y("whereresolved"),
+            x("maclocal"),
+            x("winlocal"),
+            x("applocal"),
+            x("applocal"),
+        ]),
     ),
     (
         "Read whether the system forwards packets",

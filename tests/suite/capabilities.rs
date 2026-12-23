@@ -1164,6 +1164,92 @@ pub(crate) fn read_domain_resolvers() {
     }
 }
 
+/// Returns the first packet of LLMNR or Multicast DNS that the system sends
+/// into `tun` within `wait`, while names of the local network are looked up:
+/// one to their groups, or from their ports.
+fn local_name_packet(tun: &Tun, wait: Duration) -> Option<Vec<u8>> {
+    const PORTS: [u16; 2] = [5355, 5353];
+    let end = Instant::now() + wait;
+    let mut buf = vec![0; 2000];
+    let mut next = Instant::now();
+    while Instant::now() < end {
+        if Instant::now() >= next {
+            // A name of one label is asked for over LLMNR, and one under
+            // `.local` over Multicast DNS.
+            look_up("nt-nobody");
+            look_up("nt-nobody.local");
+            next = Instant::now() + Duration::from_secs(2);
+        }
+        if !tun.readable(Duration::from_millis(200)).unwrap() {
+            continue;
+        }
+        let n = tun.read(&mut buf).unwrap();
+        let packet = &buf[..n];
+        let udp = match packet.first().map(|b| b >> 4) {
+            Some(4) if n > 28 && packet[9] == 17 => usize::from(packet[0] & 0xf) * 4,
+            Some(6) if n > 48 && packet[6] == 17 => 40,
+            _ => continue,
+        };
+        let port = |at| u16::from_be_bytes([packet[at], packet[at + 1]]);
+        if n >= udp + 4 && (PORTS.contains(&port(udp)) || PORTS.contains(&port(udp + 2))) {
+            return Some(packet.to_vec());
+        }
+    }
+    None
+}
+
+pub(crate) fn disable_local_names() {
+    let described = own(166).without_local_names();
+    check(
+        Capability::DisableLocalNames,
+        || {
+            // Without the option the system asks, so that its silence with it
+            // says something.
+            let tun = Tun::create(&own(166)).unwrap();
+            assert!(
+                local_name_packet(&tun, WAIT).is_some(),
+                "the system asks for no local name here"
+            );
+            tun.apply(&described).unwrap();
+            assert_eq!(tun.config(), described);
+            // What was on its way already goes first.
+            let end = Instant::now() + Duration::from_secs(2);
+            let mut buf = vec![0; 2000];
+            while Instant::now() < end {
+                if tun.readable(Duration::from_millis(100)).unwrap() {
+                    tun.read(&mut buf).unwrap();
+                }
+            }
+            let quiet = Duration::from_secs(5);
+            assert_eq!(local_name_packet(&tun, quiet), None, "after a change");
+            tun.apply(&own(166)).unwrap();
+            assert!(
+                local_name_packet(&tun, WAIT).is_some(),
+                "the system's own setting did not come back"
+            );
+            drop(tun);
+            // From the start, and with resolvers set and taken back.
+            let tun = Tun::create(&described).unwrap();
+            assert_eq!(local_name_packet(&tun, quiet), None, "from the start");
+            if supported(Capability::SetDomainResolvers) {
+                let some = Resolvers::new([ip(at(166, 53))]).with_domain("c166.nethertun.test");
+                tun.apply(&described.clone().with_resolvers(some)).unwrap();
+                assert_eq!(local_name_packet(&tun, quiet), None, "with resolvers");
+                tun.apply(&described).unwrap();
+                assert_eq!(local_name_packet(&tun, quiet), None, "after resolvers");
+            }
+            drop(tun);
+            // An interface of the same name has the system's setting again.
+            let tun = Tun::create(&own(166)).unwrap();
+            assert!(
+                local_name_packet(&tun, WAIT).is_some(),
+                "a later interface kept the setting"
+            );
+        },
+        || Tun::create(&described),
+    );
+}
+
 pub(crate) fn read_forwarding() {
     check(
         Capability::ReadForwarding,

@@ -424,6 +424,10 @@ fn capable(config: &Config, name: &str) -> Result<()> {
             crate::needs(crate::Capability::SetDomainResolvers, &what)?;
         }
     }
+    if config.local_names_off {
+        let what = format!("{name}: keeping the lookups of local names off");
+        crate::needs(crate::Capability::DisableLocalNames, &what)?;
+    }
     if config.forwarding.is_some() && !crate::supported(crate::Capability::SetInterfaceForwarding) {
         return Err(Error::new(
             ErrorKind::Unsupported,
@@ -981,6 +985,9 @@ impl Interface {
         if self.kind == Kind::Tap && self.emulator.is_none() {
             old.mac = old.mac.filter(|m| state.mac.is_none_or(|s| s == *m));
         }
+        if old.local_names_off && self.sys.local_names_off().is_ok_and(|off| !off) {
+            old.local_names_off = false;
+        }
         if let Some(f) = old.forwarding
             && self
                 .sys
@@ -1533,13 +1540,22 @@ impl Interface {
         left
     }
 
-    /// Removes the addresses of `old` that `new` leaves out, then adds
-    /// those `new` brings, each through `steps`. An address comes with its
+    /// Sets the lookups of local names, removes the addresses of `old` that
+    /// `new` leaves out, then adds those `new` brings, each through `steps`. An address comes with its
     /// network's route or without it, so one that changes in that, or whose
     /// route another program took, goes and comes again.
     fn change_addresses(&self, old: &Config, new: &Config, steps: &mut Steps) -> Result<()> {
         let name = self.name();
         let context = |e: std::io::Error, what: &str| Error::system(format!("{name}: {what}"), e);
+        // Before the interface has an address to ask or answer from.
+        if new.local_names_off != old.local_names_off {
+            let set = self
+                .sys
+                .set_local_names(!new.local_names_off)
+                .map_err(|e| context(e, "setting the lookups of local names"));
+            steps.reached.config.local_names_off = new.local_names_off;
+            steps.take(set)?;
+        }
         let unrouted = self.unrouted(old);
         let within = |a: &Prefix, c: &Config, other: &Config| {
             c.addresses.contains(a)

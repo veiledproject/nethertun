@@ -3245,6 +3245,7 @@ const CAPABILITIES: &[(&str, Capability)] = &[
     ("ChooseName", Capability::ChooseName),
     ("SetDomainResolvers", Capability::SetDomainResolvers),
     ("SetInterfaceForwarding", Capability::SetInterfaceForwarding),
+    ("DisableLocalNames", Capability::DisableLocalNames),
     ("ReadForwarding", Capability::ReadForwarding),
     ("ReadDomainResolvers", Capability::ReadDomainResolvers),
     ("ChangeRoutes", Capability::ChangeRoutes),
@@ -3933,6 +3934,10 @@ pub(crate) const ALL: &[(&str, fn())] = &[
     (
         "capability_set_interface_forwarding",
         capabilities::set_interface_forwarding,
+    ),
+    (
+        "capability_disable_local_names",
+        capabilities::disable_local_names,
     ),
     ("capability_read_forwarding", capabilities::read_forwarding),
     (

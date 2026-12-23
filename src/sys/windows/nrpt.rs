@@ -123,8 +123,6 @@ const MAX_REMOVALS: u32 = 16;
 /// The most bytes of a rule's value read: more than the namespaces of as
 /// many domains as a set holds.
 const MAX_VALUE: usize = 128 << 10;
-/// The most servers of a rule read.
-const MAX_SERVERS: usize = 64;
 
 /// Returns the comment of the rules the interface of `luid` makes with
 /// `tag`.
@@ -564,50 +562,63 @@ pub(crate) fn system() -> io::Result<Vec<SystemResolvers>> {
         && let Some(table) = Key::open_or_none(HKEY_LOCAL_MACHINE as Handle, RULES)
             .map_err(io::Error::from_raw_os_error)?
     {
-        out.extend(
-            names(&table)?
-                .into_iter()
-                .filter_map(|name| listed(&Rule::read(&Key::open(table.0, &name)?)?)),
-        );
+        for name in names(&table)? {
+            // A rule that went meanwhile, or that names no server, is none.
+            if let Some(rule) = Key::open(table.0, &name).and_then(|k| Rule::read(&k)) {
+                out.extend(listed(&rule)?);
+            }
+        }
     }
     Ok(out)
 }
 
+/// The most servers and names of a rule of any program's read.
+const MAX_LISTED: usize = 1024;
+
 /// Returns what `rule` says to a program, or `None` where it names no
-/// server or no domain that can be read.
-fn listed(rule: &Rule) -> Option<SystemResolvers> {
-    let servers: Vec<std::net::IpAddr> = rule
+/// server or no name.
+///
+/// # Errors
+///
+/// Fails where a server or a name cannot be read, or the rule holds more
+/// than the crate reads.
+fn listed(rule: &Rule) -> io::Result<Option<SystemResolvers>> {
+    use crate::resolver::{domain_text, unread};
+    if rule.servers.len() > MAX_LISTED || rule.names.len() > MAX_LISTED {
+        return Err(io::Error::other(
+            "a resolver rule holds more than the crate reads",
+        ));
+    }
+    let servers = rule
         .servers
         .iter()
-        .take(MAX_SERVERS)
-        .filter_map(|s| s.split('%').next()?.parse().ok())
-        .collect();
-    if servers.is_empty() {
-        return None;
+        .map(|s| {
+            s.split('%')
+                .next()
+                .and_then(|a| a.parse().ok())
+                .ok_or_else(|| unread("the server of a resolver rule", s))
+        })
+        .collect::<io::Result<Vec<std::net::IpAddr>>>()?;
+    if servers.is_empty() || rule.names.is_empty() {
+        return Ok(None);
     }
-    // Each domain comes as itself and as the names under it, so the names
-    // read are bounded by twice the domains a rule holds, and the domains
-    // by their own bound once each comes once.
+    // Each domain comes as itself and as the names under it. A rule for `.`
+    // sends every name.
     let mut domains: Vec<String> = Vec::new();
-    for n in rule.names.iter().take(2 * crate::config::MAX_DOMAINS) {
-        let d = n.trim().trim_start_matches('.');
-        if domains.len() < crate::config::MAX_DOMAINS
-            && crate::config::domain_ok(d)
-            && !domains.iter().any(|x| x == d)
-        {
-            domains.push(d.to_string());
+    if !rule.names.iter().any(|n| n.trim() == ".") {
+        for n in &rule.names {
+            let d = domain_text(n).ok_or_else(|| unread("the name of a resolver rule", n))?;
+            if !domains.contains(&d) {
+                domains.push(d);
+            }
         }
     }
-    // A rule for `.` alone sends every name.
-    if domains.is_empty() && !rule.names.iter().any(|n| n.trim() == ".") {
-        return None;
-    }
-    Some(SystemResolvers {
+    Ok(Some(SystemResolvers {
         interface: String::new(),
         index: 0,
         servers,
         domains,
-    })
+    }))
 }
 
 /// Removes the rules a run with `tag` left. A listing can miss one where
@@ -687,7 +698,8 @@ mod tests {
 
     #[test]
     fn a_rule_is_listed_by_its_domains() {
-        let of = |names: &[&str], servers| listed(&rule(names, servers)?);
+        let of =
+            |names: &[&str], servers| listed(&rule(names, servers).unwrap()).map(Option::unwrap);
         let r = of(&[".Corp.example", "corp.example"], "10.0.0.53;fd00::1%6").unwrap();
         assert_eq!(r.domains, ["corp.example"]);
         assert_eq!(r.servers.len(), 2);
@@ -695,8 +707,16 @@ mod tests {
             of(&["."], "10.0.0.54").unwrap().domains,
             Vec::<String>::new()
         );
-        assert!(of(&["*"], "10.0.0.55").is_none());
-        assert!(of(&["."], "x").is_none());
+        assert_eq!(
+            of(&["_x.example"], "10.0.0.55").unwrap().domains,
+            ["_x.example"]
+        );
+        // A server left out in silence would pass for none.
+        assert!(of(&["."], "10.0.0.53;x").is_err());
+        assert!(of(&["a b"], "10.0.0.53").is_err());
+        let many = "10.0.0.53;".repeat(MAX_LISTED + 1);
+        assert!(of(&["."], &many).is_err());
+        assert_eq!(listed(&rule(&[], "10.0.0.53").unwrap()).unwrap(), None);
         // A rule of as many domains as a set holds is read whole.
         let names: Vec<String> = (0..crate::config::MAX_DOMAINS)
             .flat_map(|i| [format!("d{i}.example"), format!(".d{i}.example")])
@@ -738,7 +758,7 @@ mod tests {
         let servers = value_text("10.7.0.53;fd00::53");
         let read = |o: &[u8], n: &[u8], s: &[u8]| {
             let r = Rule::of(o, n, s);
-            let _ = r.as_ref().and_then(listed);
+            let _ = r.as_ref().map(listed);
             let _ = read_back(&[r], Some(&every));
         };
         for n in 0..=names.len() {

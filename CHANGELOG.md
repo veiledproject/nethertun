@@ -20,7 +20,10 @@ supported Rust is not counted as breaking.
   advertisements.
 - `Tag::clean_up`, which removes what a killed run left without making an
   interface.
-- The capabilities `CloseInterface` and `PreferNetworks`.
+- `Config::without_local_names`, which keeps the system's lookups over LLMNR
+  and Multicast DNS off the interface, on Linux with systemd-resolved.
+- The capabilities `CloseInterface`, `PreferNetworks` and
+  `DisableLocalNames`.
 
 ### Changed
 
@@ -29,7 +32,9 @@ supported Rust is not counted as breaking.
 - A native TAP interface on Linux answers ARP for its own addresses alone.
 - The routing rules on Linux have priorities from 29000 to 30292, which a
   program can rely on.
-
+- `resolver::list` fails where the system names a server that cannot be read,
+  where it left the server out. On Linux with systemd-resolved it also lists
+  the servers of a plain `/etc/resolv.conf`.
 - The documentation is shorter and easier to scan. The reference is a page
   on docs.rs too, as the module `reference`.
 

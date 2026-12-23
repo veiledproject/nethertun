@@ -301,6 +301,28 @@ with another interface.
 every system: on Android each network's, and on iOS the system's. It
 reads those for some domains alone on Linux, macOS and Windows.
 
+- **A server it cannot read** makes it fail, so that none is missing from
+  the list without a word.
+- **On Linux with systemd-resolved** the list also has the servers of
+  `/etc/resolv.conf` that no link has. Programs that read the file
+  themselves ask those.
+
+### Names on the local network
+
+Beside DNS, a system can look names up by asking everyone on a network,
+over LLMNR and Multicast DNS, and answer others that ask for its own
+name. `Config::without_local_names` keeps that off the interface.
+
+- **Order.** It takes effect before the interface has its first address,
+  and holds whatever resolvers the interface has.
+- **Without it**, the interface follows the system's own settings. A change
+  to a description without it puts those back.
+- **Where.** On Linux where systemd-resolved runs, in the machine's own
+  network namespace. Elsewhere it fails with `Unsupported`: ask
+  `supported(Capability::DisableLocalNames)`.
+- **Other programs** that answer for the machine, such as Avahi, have
+  settings of their own.
+
 ### systemd-resolved
 
 Nethertun puts back the link's lists of servers and domains and its DNS

@@ -61,6 +61,7 @@ pub(crate) fn supported(capability: Capability) -> bool {
         Capability::CreateNativeTap
         | Capability::ChooseName
         | Capability::SetInterfaceForwarding
+        | Capability::DisableLocalNames
         | Capability::ReadForwarding
         | Capability::ReadDomainResolvers
         | Capability::ChangeRoutes
@@ -397,6 +398,29 @@ impl Interface {
         _mode: crate::RouterAdvertisements,
     ) -> io::Result<()> {
         Ok(())
+    }
+
+    #[expect(
+        clippy::unused_self,
+        reason = "the system has no such setting for one interface"
+    )]
+    pub(crate) fn set_local_names(&self, _on: bool) -> io::Result<()> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            format!(
+                "lookups of local names on one interface cannot be turned off on {}",
+                std::env::consts::OS
+            ),
+        ))
+    }
+
+    #[expect(
+        clippy::unused_self,
+        clippy::unnecessary_wraps,
+        reason = "the same signature as the systems that have the setting"
+    )]
+    pub(crate) fn local_names_off(&self) -> io::Result<bool> {
+        Ok(false)
     }
 
     #[expect(

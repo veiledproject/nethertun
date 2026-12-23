@@ -292,6 +292,7 @@ capability_tests! {
     capability_choose_name
     capability_set_domain_resolvers
     capability_set_interface_forwarding
+    capability_disable_local_names
     capability_read_forwarding
     capability_read_domain_resolvers
     capability_change_routes

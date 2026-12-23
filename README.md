@@ -156,18 +156,19 @@ at run time, as in `supported(Capability::SetResolvers)`.
 | Choose the interface's name | `ChooseName` | ✅ | ❌³¹ | ✅ | ❌³¹ | ❌³¹ |
 | Set DNS servers for some domains alone, for split DNS | `SetDomainResolvers` | ✅³² | ✅³³ | ✅ | ❌³⁴ | ✅³⁵ |
 | Set forwarding for the interface alone | `SetInterfaceForwarding` | ✅³⁶ | ❌³⁷ | ✅ | ❌³⁸ | ❌³⁸ |
-| Read whether the system forwards packets | `ReadForwarding` | ✅ | ✅ | ✅ | ✅ | ❌³⁹ |
-| Read the DNS servers of some domains alone | `ReadDomainResolvers` | ✅³² | ✅ | ✅ | ❌³⁴ | ❌⁴⁰ |
-| Change the routes of other interfaces | `ChangeRoutes` | ✅ | ✅ | ✅ | ❌⁴¹ | ❌⁴¹ |
-| Change the addresses of other interfaces | `ChangeAddresses` | ✅ | ✅ | ✅ | ❌⁴¹ | ❌⁴¹ |
-| Change the DNS servers of other interfaces | `ChangeResolvers` | ✅³ | ✅ | ✅ | ❌⁴¹ | ❌⁴¹ |
-| Change the DNS servers of some domains alone on other interfaces | `ChangeDomainResolvers` | ✅³² | ✅ | ✅ | ❌⁴¹ | ❌⁴¹ |
-| Change whether the system forwards packets | `ChangeForwarding` | ✅ | ✅ | ✅ | ❌⁴¹ | ❌⁴¹ |
-| Change the MTU of a route through other interfaces | `ChangeRouteMtus` | ✅ | ❌⁴² | ❌⁴³ | ❌⁴¹ | ❌⁴¹ |
-| Use Linux's routing rules and tables | `UseRoutingRules` | ✅ | ❌⁴⁴ | ❌⁴⁴ | ❌⁴⁴ | ❌⁴⁴ |
+| Keep the system's local name lookups (LLMNR, Multicast DNS) off the interface | `DisableLocalNames` | ✅³² | ❌³⁹ | ❌⁴⁰ | ❌⁴¹ | ❌⁴¹ |
+| Read whether the system forwards packets | `ReadForwarding` | ✅ | ✅ | ✅ | ✅ | ❌⁴² |
+| Read the DNS servers of some domains alone | `ReadDomainResolvers` | ✅³² | ✅ | ✅ | ❌³⁴ | ❌⁴³ |
+| Change the routes of other interfaces | `ChangeRoutes` | ✅ | ✅ | ✅ | ❌⁴⁴ | ❌⁴⁴ |
+| Change the addresses of other interfaces | `ChangeAddresses` | ✅ | ✅ | ✅ | ❌⁴⁴ | ❌⁴⁴ |
+| Change the DNS servers of other interfaces | `ChangeResolvers` | ✅³ | ✅ | ✅ | ❌⁴⁴ | ❌⁴⁴ |
+| Change the DNS servers of some domains alone on other interfaces | `ChangeDomainResolvers` | ✅³² | ✅ | ✅ | ❌⁴⁴ | ❌⁴⁴ |
+| Change whether the system forwards packets | `ChangeForwarding` | ✅ | ✅ | ✅ | ❌⁴⁴ | ❌⁴⁴ |
+| Change the MTU of a route through other interfaces | `ChangeRouteMtus` | ✅ | ❌⁴⁵ | ❌⁴⁶ | ❌⁴⁴ | ❌⁴⁴ |
+| Use Linux's routing rules and tables | `UseRoutingRules` | ✅ | ❌⁴⁷ | ❌⁴⁷ | ❌⁴⁷ | ❌⁴⁷ |
 
 <details>
-<summary>Notes 1 to 44</summary>
+<summary>Notes 1 to 47</summary>
 
 1. Through the tunnel the system makes for a VPN app: `VpnService` on
    Android, a packet tunnel provider on iOS.
@@ -278,16 +279,19 @@ at run time, as in `supported(Capability::SetResolvers)`.
 37. macOS forwards for all interfaces at once; `system::set_forwarding`
     sets it.
 38. An app may not change how the system forwards.
-39. The system does not tell an app.
-40. iOS tells an app only the DNS servers it asks for every name.
+39. macOS has no such setting for one interface.
+40. Windows can turn LLMNR off for one interface, but not Multicast DNS.
+41. An app may not change how the system looks names up on its tunnel.
+42. The system does not tell an app.
+43. iOS tells an app only the DNS servers it asks for every name.
     `resolver::list` leaves the others out.
-41. An app may change nothing of the system's, nor of another interface.
+44. An app may change nothing of the system's, nor of another interface.
     What it sets for its own tunnel, and what it reads, are in the parts
     above.
-42. macOS keeps the MTU with the route, but holds only TCP to it, and
+45. macOS keeps the MTU with the route, but holds only TCP to it, and
     UDP on a host route alone.
-43. Windows keeps no MTU with a route.
-44. No other system has policy routing.
+46. Windows keeps no MTU with a route.
+47. No other system has policy routing.
 
 </details>
 

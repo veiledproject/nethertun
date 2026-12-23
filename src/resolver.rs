@@ -430,7 +430,8 @@ pub fn remove(interface: u32, tag: Option<Tag>) -> Result<()> {
 ///
 /// # Errors
 ///
-/// Fails where the system does not say. On Windows that includes a policy
+/// Fails where the system does not say, or names a server that cannot be read,
+/// so that no server is missing from the list in silence. On Windows that includes a policy
 /// table whose rules cannot all be listed: one of more than 4,096, or one
 /// that other programs keep changing meanwhile.
 ///
@@ -467,6 +468,33 @@ pub fn list() -> Result<Vec<SystemResolvers>> {
         }
     }
     Ok(all)
+}
+
+/// The error of a part of what the system says of its resolvers that cannot
+/// be read: `what` names the part and `text` is what it holds. A server left
+/// out in silence would pass for none.
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos", windows)),
+    expect(dead_code, reason = "no system of these gives servers as text")
+)]
+pub(crate) fn unread(what: &str, text: &str) -> std::io::Error {
+    let shown: String = text.chars().take(64).collect();
+    std::io::Error::new(
+        std::io::ErrorKind::InvalidData,
+        format!("{what} {shown:?} cannot be read"),
+    )
+}
+
+/// Returns a domain the system names as [`list`] gives it, or `None` where
+/// it is no short word.
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos", windows)),
+    expect(dead_code, reason = "no system of these names domains")
+)]
+pub(crate) fn domain_text(domain: &str) -> Option<String> {
+    let d = domain.trim().trim_matches('.');
+    ((1..=255).contains(&d.len()) && !d.contains(|c: char| c.is_whitespace() || c.is_control()))
+        .then(|| d.to_ascii_lowercase())
 }
 
 /// Returns the interface the system's routes reach `server` through: that

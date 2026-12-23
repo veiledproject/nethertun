@@ -313,6 +313,13 @@ pub enum Capability {
     /// Where the system forwards for all interfaces at once, as macOS does, use
     /// [`system::set_forwarding`]: see [`Capability::ChangeForwarding`].
     SetInterfaceForwarding,
+    /// Keep the system from asking and answering for names on the interface's
+    /// local network, over LLMNR and Multicast DNS, with
+    /// [`Config::without_local_names`].
+    ///
+    /// Linux alone, where systemd-resolved runs and the interface is in the
+    /// machine's own network namespace.
+    DisableLocalNames,
     /// Read whether the system forwards packets, with [`system::forwarding`],
     /// and whether it does for your own interface, with [`Tun::forwarding`].
     ReadForwarding,
@@ -391,6 +398,7 @@ impl Capability {
         Capability::ChooseName,
         Capability::SetDomainResolvers,
         Capability::SetInterfaceForwarding,
+        Capability::DisableLocalNames,
         Capability::ReadForwarding,
         Capability::ReadDomainResolvers,
         Capability::ChangeRoutes,
@@ -661,18 +669,19 @@ mod tests {
             Capability::ChooseName => 28,
             Capability::SetDomainResolvers => 29,
             Capability::SetInterfaceForwarding => 30,
-            Capability::ReadForwarding => 31,
-            Capability::ReadDomainResolvers => 32,
-            Capability::ChangeRoutes => 33,
-            Capability::ChangeAddresses => 34,
-            Capability::ChangeResolvers => 35,
-            Capability::ChangeDomainResolvers => 36,
-            Capability::ChangeForwarding => 37,
-            Capability::ChangeRouteMtus => 38,
-            Capability::UseRoutingRules => 39,
+            Capability::DisableLocalNames => 31,
+            Capability::ReadForwarding => 32,
+            Capability::ReadDomainResolvers => 33,
+            Capability::ChangeRoutes => 34,
+            Capability::ChangeAddresses => 35,
+            Capability::ChangeResolvers => 36,
+            Capability::ChangeDomainResolvers => 37,
+            Capability::ChangeForwarding => 38,
+            Capability::ChangeRouteMtus => 39,
+            Capability::UseRoutingRules => 40,
         };
         let seen: Vec<usize> = Capability::ALL.iter().map(|c| place(*c)).collect();
-        assert_eq!(seen, (0..40).collect::<Vec<_>>());
+        assert_eq!(seen, (0..41).collect::<Vec<_>>());
     }
 
     #[test]

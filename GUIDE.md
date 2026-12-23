@@ -599,6 +599,25 @@ macOS, change a packet tunnel's resolvers in its description. The crate
 refuses another set for the same names there, since it cannot change the
 provider's settings when another interface comes or goes.
 
+### Names on the local network
+
+A system may also ask everyone on an interface for a name, over LLMNR and
+Multicast DNS, and tell them its own. On Linux with systemd-resolved,
+`Config::without_local_names` keeps both off the interface:
+
+```rust
+use nethertun::{Capability, Config, supported};
+
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+let mut config = Config::new("tun0").with_address("10.7.0.1/24".parse()?);
+if supported(Capability::DisableLocalNames) {
+    config = config.without_local_names();
+}
+# let _ = config;
+# Ok(())
+# }
+```
+
 ### Addresses of other interfaces
 
 `system::add_address` gives any interface an address, and

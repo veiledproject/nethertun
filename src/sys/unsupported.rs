@@ -245,6 +245,14 @@ impl Interface {
         Err(unsupported("an interface"))
     }
 
+    pub(crate) fn set_local_names(&self, _: bool) -> io::Result<()> {
+        Err(unsupported("an interface"))
+    }
+
+    pub(crate) fn local_names_off(&self) -> io::Result<bool> {
+        Err(unsupported("an interface"))
+    }
+
     pub(crate) fn set_forwarding(&self, _: bool, _: bool) -> io::Result<()> {
         Err(unsupported("an interface"))
     }

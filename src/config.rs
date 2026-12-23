@@ -1179,6 +1179,7 @@ pub struct Config {
     pub(crate) tap_mode: TapMode,
     pub(crate) router_advertisements: RouterAdvertisements,
     pub(crate) resolvers: Option<Resolvers>,
+    pub(crate) local_names_off: bool,
     pub(crate) forwarding: Option<Forwarding>,
     pub(crate) network_preference: Option<Preference>,
     pub(crate) advertised_preference: Option<Preference>,
@@ -1290,6 +1291,7 @@ impl Config {
             tap_mode: TapMode::default(),
             router_advertisements: RouterAdvertisements::default(),
             resolvers: None,
+            local_names_off: false,
             forwarding: None,
             network_preference: None,
             advertised_preference: None,
@@ -1433,6 +1435,42 @@ impl Config {
     #[must_use]
     pub fn with_resolvers(mut self, resolvers: Resolvers) -> Config {
         self.resolvers = Some(resolvers);
+        self
+    }
+
+    /// Keeps the system's lookups of names on the local network off the
+    /// interface: LLMNR and Multicast DNS, the names under `.local`.
+    ///
+    /// With them, a system asks everyone on the interface for a name its DNS
+    /// servers do not answer for, and tells anyone who asks the machine's own
+    /// name and addresses.
+    ///
+    /// - It holds from before the interface has its first address, and whatever
+    ///   resolvers the interface has.
+    /// - Without it, the interface follows the system's own settings.
+    /// - It is about the system alone. Another program that answers for the
+    ///   machine, such as Avahi, has settings of its own.
+    /// - Where the system has no such setting for one interface, making the
+    ///   interface fails with [`ErrorKind::Unsupported`]: see
+    ///   [`crate::Capability::DisableLocalNames`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use nethertun::{Capability, Config, supported};
+    ///
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// let mut config = Config::new("tun0").with_address("10.7.0.1/24".parse()?);
+    /// if supported(Capability::DisableLocalNames) {
+    ///     config = config.without_local_names();
+    /// }
+    /// # let _ = config;
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn without_local_names(mut self) -> Config {
+        self.local_names_off = true;
         self
     }
 
@@ -1751,6 +1789,12 @@ impl Config {
     /// Returns what the interface takes from router advertisements.
     pub fn router_advertisements(&self) -> RouterAdvertisements {
         self.router_advertisements
+    }
+
+    /// Returns whether the interface keeps the system's lookups of local
+    /// names off, as [`Config::without_local_names`] has it.
+    pub fn is_without_local_names(&self) -> bool {
+        self.local_names_off
     }
 
     /// Returns the resolvers, where some are described.

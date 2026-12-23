@@ -328,7 +328,11 @@ const SETTLE: Duration = Duration::from_secs(5);
 pub(crate) fn supported(capability: Capability) -> bool {
     match capability {
         Capability::CreateNativeTap => setup::driver_available(),
-        Capability::UseRoutingRules | Capability::ChangeRouteMtus => false,
+        // `SetInterfaceDnsSettings` stops LLMNR on an interface, but Multicast
+        // DNS goes on, whatever its documentation says.
+        Capability::DisableLocalNames
+        | Capability::UseRoutingRules
+        | Capability::ChangeRouteMtus => false,
         Capability::CreateTun
         | Capability::CreateEmulatedTap
         | Capability::ChooseName
@@ -3773,6 +3777,29 @@ impl Interface {
                 iphlp::ignore_router_advertisements(self.luid)
             }
         }
+    }
+
+    #[expect(
+        clippy::unused_self,
+        reason = "the system has no such setting for one interface"
+    )]
+    pub(crate) fn set_local_names(&self, _on: bool) -> io::Result<()> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            format!(
+                "lookups of local names on one interface cannot be turned off on {}",
+                std::env::consts::OS
+            ),
+        ))
+    }
+
+    #[expect(
+        clippy::unused_self,
+        clippy::unnecessary_wraps,
+        reason = "the same signature as the systems that have the setting"
+    )]
+    pub(crate) fn local_names_off(&self) -> io::Result<bool> {
+        Ok(false)
     }
 
     pub(crate) fn set_forwarding(&self, ipv4: bool, ipv6: bool) -> io::Result<()> {

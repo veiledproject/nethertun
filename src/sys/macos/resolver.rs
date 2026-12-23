@@ -377,7 +377,7 @@ pub(crate) fn keys() -> io::Result<String> {
 /// --dns` lists for unscoped queries: each with its servers, its interface
 /// where it names one, and its domain, where none means every name.
 pub(crate) fn system() -> io::Result<Vec<crate::resolver::SystemResolvers>> {
-    Ok(listed(&scutil_dns()?))
+    listed(&scutil_dns()?)
 }
 
 fn scutil_dns() -> io::Result<String> {
@@ -389,8 +389,13 @@ fn scutil_dns() -> io::Result<String> {
 }
 
 /// Reads the resolvers `scutil --dns` lists, up to its scoped ones.
-fn listed(said: &str) -> Vec<crate::resolver::SystemResolvers> {
-    use crate::resolver::SystemResolvers;
+///
+/// # Errors
+///
+/// Fails where a server or a domain cannot be read, or the list is longer
+/// than the crate reads.
+fn listed(said: &str) -> io::Result<Vec<crate::resolver::SystemResolvers>> {
+    use crate::resolver::{SystemResolvers, domain_text, unread};
     let mut out = Vec::new();
     let mut at: Option<SystemResolvers> = None;
     let done = |r: Option<SystemResolvers>, out: &mut Vec<SystemResolvers>| {
@@ -398,10 +403,15 @@ fn listed(said: &str) -> Vec<crate::resolver::SystemResolvers> {
             out.push(r);
         }
     };
-    for line in said.lines().take(MAX_LINES) {
+    for (n, line) in said.lines().enumerate() {
         let line = line.trim();
         if line.starts_with("DNS configuration (for scoped") {
             break;
+        }
+        if n == MAX_LINES {
+            return Err(io::Error::other(
+                "scutil listed more resolvers than the crate reads",
+            ));
         }
         if line.starts_with("resolver #") {
             done(at.take(), &mut out);
@@ -418,14 +428,12 @@ fn listed(said: &str) -> Vec<crate::resolver::SystemResolvers> {
         };
         let (key, value) = (key.trim(), value.trim());
         if key.starts_with("nameserver[") {
-            if let Ok(a) = value.split('%').next().unwrap_or_default().parse() {
-                r.servers.push(a);
-            }
+            let address = value.split('%').next().unwrap_or_default().parse();
+            r.servers
+                .push(address.map_err(|_| unread("scutil's server", value))?);
         } else if key == "domain" {
-            let d = value.trim_end_matches('.').to_ascii_lowercase();
-            if crate::config::domain_ok(&d) {
-                r.domains.push(d);
-            }
+            r.domains
+                .push(domain_text(value).ok_or_else(|| unread("scutil's domain", value))?);
         } else if key == "if_index" {
             // `<index> (<name>)`.
             let (index, name) = value.split_once(' ').unwrap_or((value, ""));
@@ -439,7 +447,7 @@ fn listed(said: &str) -> Vec<crate::resolver::SystemResolvers> {
         }
     }
     done(at, &mut out);
-    out
+    Ok(out)
 }
 
 /// Removes the entries a run with `tag` left, and checks that they are
@@ -487,17 +495,19 @@ mod tests {
     #[test]
     fn the_systems_resolvers_are_read() {
         let said = "DNS configuration\n\nresolver #1\n  search domain[0] : lan\n  nameserver[0] : 192.168.64.1\n  if_index : 6 (en0)\n  flags    : Request A records\n\nresolver #2\n  domain   : local\n  options  : mdns\n\nresolver #3\n  domain   : Corp.Example.\n  nameserver[0] : fd00::53%utun4\n\nDNS configuration (for scoped queries)\n\nresolver #1\n  nameserver[0] : 10.0.0.1\n";
-        let r = listed(said);
+        let r = listed(said).unwrap();
         assert_eq!(r.len(), 2);
         assert_eq!((r[0].index, r[0].interface.as_str()), (6, "en0"));
         assert_eq!(r[0].servers, ["192.168.64.1".parse::<IpAddr>().unwrap()]);
         assert_eq!(r[0].domains, Vec::<String>::new());
         assert_eq!(r[1].domains, ["corp.example"]);
-        assert_eq!(listed(&"resolver #1\n".repeat(10_000)), vec![]);
-        assert_eq!(
-            listed("resolver #1\n  nameserver[0] : not an address\n"),
-            vec![]
-        );
+        // A server left out in silence would pass for none.
+        assert!(listed("resolver #1\n  nameserver[0] : not an address\n").is_err());
+        assert!(listed(&"resolver #1\n".repeat(MAX_LINES + 1)).is_err());
+        assert_eq!(listed(&"resolver #1\n".repeat(MAX_LINES)).unwrap(), vec![]);
+        for n in 0..said.len() {
+            let _ = listed(&said[..n]);
+        }
     }
 
     #[test]
