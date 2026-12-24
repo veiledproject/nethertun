@@ -2131,6 +2131,8 @@ fn watch() {
                 // another process held the machine's settling: no message
                 // may come to try again for.
                 let settle_all = || {
+                    #[cfg(test)]
+                    let _held = hold_watch();
                     let mut failed = false;
                     for dst in crate::prefer::destinations() {
                         failed |= settle(dst, crate::prefer::tag_of(dst)).is_err();
@@ -2189,6 +2191,15 @@ fn watch() {
     if started.is_err() {
         WATCHING.store(false, Ordering::Release);
     }
+}
+
+/// Keeps the watch from settling while the guard lives, for a test that takes a
+/// route away beneath the crate's record of it, which the watch puts back.
+#[cfg(test)]
+pub(crate) fn hold_watch() -> std::sync::MutexGuard<'static, ()> {
+    static HELD: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    HELD.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// The most messages the watch reads away as one change before it settles.

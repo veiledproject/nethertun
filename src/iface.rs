@@ -2936,6 +2936,9 @@ mod tests {
         let tun = Interface::create(&config, Kind::Tun).unwrap();
         let i = tun.index();
         let sys = Arc::clone(&tun.sys);
+        // The watch would put back the route the crate still has a record of.
+        #[cfg(target_os = "macos")]
+        let _watch = sys::hold_watch();
         sys.remove_route(&r, UNTAGGED).unwrap();
         sys.remove_address(a).unwrap();
         let before = held(i);
