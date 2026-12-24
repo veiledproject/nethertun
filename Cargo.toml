@@ -25,6 +25,12 @@ targets = [
     "aarch64-apple-ios",
 ]
 
+# The engine of the app in examples/app, which Xcode and Android Studio link.
+[[example]]
+name = "app"
+path = "examples/app/engine.rs"
+crate-type = ["staticlib", "cdylib"]
+
 [workspace]
 members = ["xtask"]
 

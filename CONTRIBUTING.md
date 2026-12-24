@@ -387,6 +387,12 @@ checks that the full tunnel puts the default routes and the resolver file
 back, and that the handover's engine reads a packet and both processes end
 well.
 
+`examples/app/` holds the parts of a tunnel app, for a developer to copy. The
+checks compile each part: `cargo xtask ci` the engine for every target,
+`cargo xtask ios` and `macos` the Swift, and `cargo xtask android` the Java. After
+a change to one, run the app on a device, since none of them shows that the tunnel
+comes up.
+
 ## Layout
 
 | Path | What it holds |
@@ -397,7 +403,7 @@ well.
 | `tests/linux.rs`, `tests/macos.rs`, `tests/windows.rs` | What only that system has |
 | `tests/tunnel.rs` | The suite on macOS in a stand-in packet tunnel |
 | `tests/android/`, `tests/ios/` | The VPN apps that run the suite on phones, and the latter in a Mac's Network Extension |
-| `examples/` | Short programs for each major use |
+| `examples/` | Short programs for each major use, and in `examples/app/` a tunnel app to start from |
 | `skills/nethertun/SKILL.md` | The skill for the users' coding agents. Change it with the API it shows: the documentation tests compile its code |
 | `xtask/` | The commands above, and the containers' images |
 | `.github/workflows/` | `pipeline.yml` holds every check. `ci.yml` runs it for `main`, pull requests and once a week, and `release.yml` for a version tag before it publishes |

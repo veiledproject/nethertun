@@ -73,6 +73,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 |----------|----------------|
 | [Guide](GUIDE.md) | Every use with code, the most common first |
 | [Examples](#examples) | Short programs to run |
+| [A tunnel app to start from](examples/app/README.md) | The parts of an app for Android and Apple's systems, step by step |
 | [Reference](REFERENCE.md) | Each platform in detail, with its conditions and limitations |
 | [docs.rs](https://docs.rs/nethertun) | Every type and function |
 | [Nethertun skill](skills/nethertun/SKILL.md) | For your coding agent: what to know to write a program that leaves the machine's network as it found it |
@@ -323,6 +324,9 @@ or change its routes.
 ```sh
 cargo run --example capabilities
 ```
+
+An app needs more around it: [`examples/app`](examples/app/README.md) holds the
+Rust, Swift and Java to start one for Android, iOS and Apple's other systems.
 
 ## Platforms
 

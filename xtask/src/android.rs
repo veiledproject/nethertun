@@ -391,6 +391,23 @@ fn step(tool: &Path, args: &[&std::ffi::OsStr]) -> Result<(), Box<dyn Error>> {
     }
 }
 
+/// Compiles the Java files in `sources` against `android_jar` into `classes`.
+fn javac(sources: &Path, android_jar: &Path, classes: &Path) -> Result<(), Box<dyn Error>> {
+    let mut files: Vec<PathBuf> = Vec::new();
+    collect(sources, "java", &mut files)?;
+    let mut args: Vec<&std::ffi::OsStr> = vec![
+        "-nowarn".as_ref(),
+        "--release".as_ref(),
+        "17".as_ref(),
+        "-classpath".as_ref(),
+        android_jar.as_os_str(),
+        "-d".as_ref(),
+        classes.as_os_str(),
+    ];
+    args.extend(files.iter().map(|p| p.as_os_str()));
+    step(Path::new("javac"), &args)
+}
+
 /// Builds the app of `tests/android` and returns its signed package.
 fn build(root: &Path, sdk: &Sdk, linker_var: &str) -> Result<PathBuf, Box<dyn Error>> {
     let app = root.join("tests").join("android");
@@ -421,19 +438,11 @@ fn build(root: &Path, sdk: &Sdk, linker_var: &str) -> Result<PathBuf, Box<dyn Er
         lib.join("libsuite.so"),
     )?;
     let android_jar = sdk.platform.join("android.jar");
-    let mut sources: Vec<PathBuf> = Vec::new();
-    collect(&app.join("java"), "java", &mut sources)?;
-    let mut javac: Vec<&std::ffi::OsStr> = vec![
-        "-nowarn".as_ref(),
-        "--release".as_ref(),
-        "17".as_ref(),
-        "-classpath".as_ref(),
-        android_jar.as_os_str(),
-        "-d".as_ref(),
-        classes.as_os_str(),
-    ];
-    javac.extend(sources.iter().map(|p| p.as_os_str()));
-    step(Path::new("javac"), &javac)?;
+    // The Java that developers copy goes in no package: it only has to compile.
+    println!("checking the Java of examples/app");
+    let starter = root.join("examples").join("app").join("android");
+    javac(&starter, &android_jar, &work.join("starter"))?;
+    javac(&app.join("java"), &android_jar, &classes)?;
     let mut compiled: Vec<PathBuf> = Vec::new();
     collect(&classes, "class", &mut compiled)?;
     let mut d8: Vec<&std::ffi::OsStr> = vec![

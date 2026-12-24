@@ -17,7 +17,7 @@ uses first. The code is the same on every system.
 | Choose which route wins | [Routes](#routes) |
 | Reach a server around the tunnel | [Reaching the uplink](#reaching-the-uplink) |
 | Carry Ethernet frames | [TAP interfaces](#tap-interfaces) |
-| Write a VPN app | [Phones](#phones) |
+| Write a VPN app | [Making a tunnel app](#making-a-tunnel-app) |
 | Run the packet loop without rights | [Splitting a program by its rights](#splitting-a-program-by-its-rights) |
 | Forward packets | [A router](#a-router), [Linux's routing rules](#linuxs-routing-rules) |
 | Ship on Windows | [Windows](#windows) |
@@ -34,9 +34,9 @@ Making an interface or changing the system's routes needs rights:
 | System | What the program needs |
 |--------|------------------------|
 | Linux | `CAP_NET_ADMIN`, which root holds |
-| macOS | root, or to be a Network Extension (see [Phones](#phones)) |
+| macOS | root, or to be a Network Extension (see [Making a tunnel app](#making-a-tunnel-app)) |
 | Windows | An administrator |
-| Android, iOS, iPadOS, tvOS, visionOS | To be a VPN app: the system makes the tunnel (see [Phones](#phones)) |
+| Android, iOS, iPadOS, tvOS, visionOS | To be a VPN app: the system makes the tunnel (see [Making a tunnel app](#making-a-tunnel-app)) |
 
 On Linux, a service that does not run as root also needs the folder
 `/run/nethertun` for itself. systemd makes it with
@@ -75,7 +75,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
   working directory.
 - A desktop program that ships `wintun.dll` beside itself needs no setup.
 - A phone's VPN app, or a Network Extension on macOS, gives the setup the
-  tunnel the system handed it, as [Phones](#phones) shows. That is the one step
+  tunnel the system handed it, as [Making a tunnel app](#making-a-tunnel-app) shows. That is the one step
   a phone needs.
 - A later call replaces the tunnel an earlier one gave.
 
@@ -769,11 +769,44 @@ Run `cargo run --example tap`. It prints frames for a minute and ends. A native
 interface on macOS or Windows outlives a run that is killed: give the
 description a tag, as the example does, and the next run removes it.
 
-## Phones
+<a id="phones"></a>
 
-On Android, iOS, iPadOS, tvOS and visionOS an app makes no interface itself:
-the system makes a tunnel for an app that is a VPN. The app gives the setup what the system
-handed it, once, and the rest is the same as on any system:
+## Making a tunnel app
+
+On Android, iOS, iPadOS, tvOS and visionOS a program makes no interface itself:
+the system makes a tunnel for an app that is a VPN. A Mac app in its sandbox works
+the same way.
+
+```text
+the app  --turns on-->  the provider  --hands over its tunnel-->  the engine
+```
+
+| Part | On Apple's systems | On Android |
+|------|--------------------|------------|
+| **The app** asks the user | `NETunnelProviderManager` | `VpnService.prepare` |
+| **The provider** has the tunnel | A Network Extension, in a process of its own | A `VpnService` |
+| **The engine**, your Rust code, carries the packets | A static library | A shared library |
+
+What happens, in order:
+
+1. The user turns the tunnel on, and allows the VPN the first time.
+2. The system starts the provider, which calls the engine on a thread of its own.
+3. The engine gives the provider to `nethertun::setup`, then makes the interface
+   with `Tun::create`.
+4. The engine reads and writes packets.
+5. The user turns it off, and the provider has the engine close the interface.
+
+> **Start from
+> [`examples/app`](https://github.com/veiledproject/nethertun/tree/main/examples/app).**
+> It holds the least such an app needs, in Rust, Swift and Java, with the steps in
+> Xcode and Android Studio.
+
+A Mac program that runs as root needs none of this.
+
+### The engine's start
+
+This is the one step that differs. On Android it is as below, and on Apple's
+systems `SystemTunnel::apple(provider)` takes the place of `SystemTunnel::android`:
 
 ```rust,no_run
 use std::ffi::c_void;
@@ -816,7 +849,7 @@ fn main() {
 app may not make an interface itself. On Android so does reading the system's
 routes, interfaces and addresses.
 
-### On both
+### On all of them
 
 - **An address is required.** Android makes no tunnel without one, and a
   packet tunnel takes routes of an IP version only beside an address of

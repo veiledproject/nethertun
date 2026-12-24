@@ -44,6 +44,10 @@ pub(crate) struct System {
     products: &'static str,
     /// The extension in the app.
     extension: &'static str,
+    /// Xcode's name for its SDK.
+    sdk: &'static str,
+    /// The target of its Swift, with the oldest system.
+    swift: &'static str,
 }
 
 /// An iPhone or iPad.
@@ -54,6 +58,8 @@ const PHONE: System = System {
     any: "generic/platform=iOS",
     products: "Release-iphoneos",
     extension: "PlugIns/Tunnel.appex",
+    sdk: "iphoneos",
+    swift: "arm64-apple-ios16.0",
 };
 
 /// A Mac with Apple silicon.
@@ -64,6 +70,8 @@ pub(crate) const MAC: System = System {
     any: "generic/platform=macOS",
     products: "Release",
     extension: "Contents/PlugIns/Tunnel.appex",
+    sdk: "macosx",
+    swift: "arm64-apple-macos13.0",
 };
 
 /// The app's identifier, where `NETHERTUN_IOS_BUNDLE_ID` names no other.
@@ -168,6 +176,7 @@ pub(crate) fn build(
 ) -> Result<PathBuf, Box<dyn Error>> {
     let source = root.join("tests").join("ios");
     let out = root.join("target").join(system.out);
+    starter(root, system)?;
     println!("building the suite's app for {}", system.target);
     let built = Command::new("cargo")
         .args(["build", "--release", "--target", system.target])
@@ -223,6 +232,29 @@ pub(crate) fn build(
         return Err(format!("{} holds no packet tunnel extension", app.display()).into());
     }
     Ok(app)
+}
+
+/// Checks that the Swift of `examples/app`, which developers copy, compiles for
+/// `system`.
+fn starter(root: &Path, system: &System) -> Result<(), Box<dyn Error>> {
+    let folder = root.join("examples").join("app").join("apple");
+    println!("checking the Swift of examples/app for {}", system.swift);
+    for (file, header) in [("Provider.swift", true), ("TunnelApp.swift", false)] {
+        let mut swift = Command::new("xcrun");
+        swift
+            .args(["--sdk", system.sdk, "swiftc", "-typecheck"])
+            .args(["-parse-as-library", "-warnings-as-errors"])
+            .args(["-target", system.swift]);
+        if header {
+            swift
+                .arg("-import-objc-header")
+                .arg(folder.join("Engine.h"));
+        }
+        if !swift.arg(folder.join(file)).status()?.success() {
+            return Err(format!("{file} of examples/app does not compile").into());
+        }
+    }
+    Ok(())
 }
 
 /// Returns `devicectl device` with `verb`, for the device `device`.
