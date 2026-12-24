@@ -973,7 +973,9 @@ answers as one on iOS does for what lies outside its own tunnel:
   `Handover::listen_at` and `Handover::receive_at`.
 
 A program that gives a packet tunnel and runs as root outside a sandbox can
-change the whole system, as any other program of root's.
+change the whole system, as any other program of root's. Its TAP interface is
+emulated, since the tunnel carries IP alone. In the README's table, the column
+"macOS (root)" is right for it but for `CreateNativeTap`, which it lacks.
 
 ### Android
 

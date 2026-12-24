@@ -3546,13 +3546,14 @@ pub(crate) fn the_readme_table_tells_what_is_supported() {
     let column = if cfg!(target_os = "linux") {
         0
     } else if cfg!(target_os = "macos") {
-        1
+        // The stand-in runs as root, outside an app's sandbox.
+        if handed() && !stand_in() { 2 } else { 1 }
     } else if cfg!(windows) {
-        2
-    } else if cfg!(target_os = "android") {
         3
-    } else {
+    } else if cfg!(target_os = "android") {
         4
+    } else {
+        5
     };
     let notes: std::collections::HashMap<usize, &str> = section
         .lines()
@@ -3575,14 +3576,14 @@ pub(crate) fn the_readme_table_tells_what_is_supported() {
             continue;
         }
         rows += 1;
-        let marks: Vec<(bool, Option<usize>)> = cells[3..8].iter().map(|c| mark(c)).collect();
+        let marks: Vec<(bool, Option<usize>)> = cells[3..9].iter().map(|c| mark(c)).collect();
         // What works on every system comes first, and the rest after it.
         assert_eq!(
             marks.iter().all(|(yes, _)| *yes),
             everywhere,
             "a row in the wrong part of the README's table: {line}"
         );
-        assert_eq!(cells.len(), 9, "a row of the README's table: {line}");
+        assert_eq!(cells.len(), 10, "a row of the README's table: {line}");
         for (_, note) in &marks {
             if let Some(n) = note {
                 assert!(notes.contains_key(n), "note {n} is not below the table");
@@ -3605,6 +3606,9 @@ pub(crate) fn the_readme_table_tells_what_is_supported() {
                 assert!(yes, "{name}: a cross cannot carry a condition: {text}");
                 condition(text)
             }
+            // A program that runs as root with a packet tunnel provider's
+            // tunnel does what root does, but the tunnel carries IP alone.
+            _ if *capability == Capability::CreateNativeTap && handed() => false,
             _ => yes,
         };
         assert_eq!(
@@ -3659,15 +3663,6 @@ fn condition(text: &str) -> bool {
     }
     if text.starts_with("Where the kernel is Linux 5.7 or later") {
         return kernel().is_some_and(|k| k >= (5, 7));
-    }
-    // The README wraps the note: its first line alone is read.
-    if text.starts_with("Where the program is not set up with a Network Extension") {
-        // The host app that runs the suite hands it the tunnel it has.
-        return !handed();
-    }
-    if text.starts_with("Where the program is not itself an app's Network Extension") {
-        // The stand-in runs as root, outside an app's sandbox.
-        return !handed() || stand_in();
     }
     panic!("the test cannot tell where this holds: {text}");
 }

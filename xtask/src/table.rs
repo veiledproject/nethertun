@@ -29,11 +29,11 @@ const fn x(note: &'static str) -> Cell {
 const NOTES: &[(&str, &str)] = &[
     (
         "tunnel",
-        "Through the tunnel the system makes for a VPN app: `VpnService` on Android, a packet tunnel provider on iOS.",
+        "Through the tunnel the system makes for a VPN app: `VpnService` on Android, a packet tunnel provider on Apple's systems.",
     ),
     (
         "feth",
-        "Where the program is not set up with a Network Extension's packet tunnel, which carries IP alone: a pair of `feth` interfaces, read and written through BPF.",
+        "A pair of `feth` interfaces, read and written through BPF.",
     ),
     (
         "tapwin",
@@ -43,10 +43,7 @@ const NOTES: &[(&str, &str)] = &[
         "emutap",
         "Over a TUN interface, so it cannot join a bridge of the system's. `Tap::create` takes a native TAP interface instead where `CreateNativeTap` is supported, unless told otherwise. Through an emulated one, a route in a table of its own, or scoped, fails with `Unsupported`, since the emulator finds next hops by destination alone.",
     ),
-    (
-        "notap",
-        "The system has no TAP interface; an app gets an IP tunnel alone.",
-    ),
+    ("notap", "An app gets an IP tunnel alone."),
     (
         "winmac",
         "A running TAP adapter takes a new MAC by restarting beneath the program's device.",
@@ -69,7 +66,7 @@ const NOTES: &[(&str, &str)] = &[
     ),
     (
         "macrelay",
-        "The helper relays the packets through a pair of sockets, behind the same calls. A Network Extension and its app meet in the folder of their app group that `Setup::with_handover_folder` names.",
+        "The helper relays the packets through a pair of sockets, behind the same calls.",
     ),
     (
         "iosgo",
@@ -78,10 +75,6 @@ const NOTES: &[(&str, &str)] = &[
     (
         "app",
         "An app may change nothing of the system's, nor of another interface. What it sets for its own tunnel, and what it reads, are in the parts above.",
-    ),
-    (
-        "macapp",
-        "Where the program is not itself an app's Network Extension, which may change nothing of the system's, nor of another interface. What it sets for its own tunnel, and what it reads, are in the parts above.",
     ),
     (
         "displace",
@@ -113,11 +106,11 @@ const NOTES: &[(&str, &str)] = &[
     ),
     (
         "iosscope",
-        "Bound sockets enter the tunnel by a route of iOS's own, with or without this one. Nethertun keeps this one from every other socket, and `route::list` shows iOS's in its place.",
+        "Bound sockets enter the tunnel by a route of the system's own, with or without this one. Nethertun keeps this one from every other socket, and `route::list` shows the system's in its place.",
     ),
     (
         "macscope",
-        "Through the primary interface, the one of the system's first default route, sockets bound to no interface take the route too, since macOS looks their routes up on that interface. In a Network Extension's packet tunnel, bound sockets enter the tunnel by a route of the system's own, as on iOS.",
+        "Through the primary interface, the one of the system's first default route, sockets bound to no interface take the route too, since macOS looks their routes up on that interface.",
     ),
     ("policy", "No other system has policy routing."),
     (
@@ -163,14 +156,6 @@ const NOTES: &[(&str, &str)] = &[
         "Not beside a default route through the tunnel, where the system asks the tunnel's DNS servers for every name.",
     ),
     (
-        "macnedns",
-        "In a program set up with a Network Extension's packet tunnel, not beside a default route through the tunnel, where the system asks the tunnel's DNS servers for every name.",
-    ),
-    (
-        "providerorder",
-        "In a program set up with a Network Extension's packet tunnel, through the description alone: another set for the same names is refused.",
-    ),
-    (
         "network",
         "To the system's network on that interface. A socket bound to the program's own tunnel enters it for any IPv4 destination, whatever routes it has, from Linux 5.7; before that, one no route of the tunnel leads to leaves by the network beneath.",
     ),
@@ -183,16 +168,8 @@ const NOTES: &[(&str, &str)] = &[
         "A socket bound to a tunnel enters it for any destination, whatever routes the tunnel has.",
     ),
     (
-        "macbind",
-        "In a Network Extension's packet tunnel, a socket bound to the tunnel enters it for any destination, whatever routes the tunnel has.",
-    ),
-    (
         "protect",
         "By binding it to the interface of the system's first default route that leaves by another interface.",
-    ),
-    (
-        "macprotect",
-        "By binding it to the interface of the system's first default route that leaves by another interface. In a program set up with a Network Extension's packet tunnel, the provider's own sockets leave outside the tunnel already.",
     ),
     (
         "linfwd",
@@ -213,14 +190,15 @@ const NOTES: &[(&str, &str)] = &[
     ),
 ];
 
-/// The rows: what a program can do, its flag in `Capability`, and its cells for Linux, macOS, Windows, Android and iOS; a
-/// heading has no cells.
-const ROWS: &[(&str, &str, Option<[Cell; 5]>)] = &[
+/// The rows: what a program can do, its flag in `Capability`, and its
+/// cells for Linux, macOS as root, macOS in an app's Network Extension, Windows,
+/// Android and iOS; a heading has no cells.
+const ROWS: &[(&str, &str, Option<[Cell; 6]>)] = &[
     ("**The core, on every system**", "", None),
     (
         "Create a TUN interface, which carries IP packets",
         "CreateTun",
-        Some([Y, Y, Y, y("tunnel"), y("tunnel")]),
+        Some([Y, Y, y("tunnel"), Y, y("tunnel"), y("tunnel")]),
     ),
     (
         "Create an emulated TAP interface, which carries Ethernet frames of IPv4 and IPv6",
@@ -231,79 +209,87 @@ const ROWS: &[(&str, &str, Option<[Cell; 5]>)] = &[
             y("emutap"),
             y("emutap"),
             y("emutap"),
+            y("emutap"),
         ]),
     ),
     (
         "Give it IPv4 and IPv6 addresses",
         "SetAddresses",
-        Some([Y, Y, Y, Y, Y]),
+        Some([Y, Y, Y, Y, Y, Y]),
     ),
-    ("Set its MTU", "SetMtu", Some([Y, Y, Y, Y, Y])),
+    ("Set its MTU", "SetMtu", Some([Y, Y, Y, Y, Y, Y])),
     (
         "Route chosen networks through it, for a split tunnel",
         "SetRoutes",
-        Some([Y, Y, Y, Y, Y]),
+        Some([Y, Y, Y, Y, Y, Y]),
     ),
     (
         "Route all traffic through it, for a full tunnel",
         "RouteAllTraffic",
-        Some([Y, Y, Y, Y, Y]),
+        Some([Y, Y, Y, Y, Y, Y]),
     ),
     (
         "Set its DNS servers",
         "SetResolvers",
-        Some([y("resolved"), Y, Y, Y, Y]),
+        Some([y("resolved"), Y, Y, Y, Y, Y]),
     ),
     (
         "Update its addresses, routes and DNS servers while it runs",
         "UpdateWhileRunning",
-        Some([Y, Y, Y, Y, Y]),
+        Some([Y, Y, Y, Y, Y, Y]),
     ),
     (
         "Close an interface while other threads use it",
         "CloseInterface",
-        Some([Y, Y, Y, Y, Y]),
+        Some([Y, Y, Y, Y, Y, Y]),
     ),
     (
         "Keep a connection outside the tunnel",
         "ProtectSocket",
-        Some([y("protect"), y("macprotect"), y("protect"), Y, Y]),
+        Some([y("protect"), y("protect"), Y, y("protect"), Y, Y]),
     ),
     (
         "Bind a socket to an interface",
         "BindSocket",
-        Some([y("linbind"), y("macbind"), Y, y("network"), y("iosbind")]),
+        Some([y("linbind"), Y, y("iosbind"), Y, y("network"), y("iosbind")]),
     ),
     (
         "Watch interfaces, addresses and routes for changes",
         "WatchChanges",
-        Some([Y, Y, Y, Y, Y]),
+        Some([Y, Y, Y, Y, Y, Y]),
     ),
     (
         "Clean up after a crash",
         "CleanUpAfterCrash",
-        Some([Y, Y, Y, Y, Y]),
+        Some([Y, Y, Y, Y, Y, Y]),
     ),
     (
         "Undo everything a program set up, in one call",
         "UndoRun",
-        Some([Y, Y, Y, Y, Y]),
+        Some([Y, Y, Y, Y, Y, Y]),
     ),
     ("**More, on every system**", "", None),
     (
         "Put a route before the system's own",
         "PreferRoutes",
-        Some([Y, y("displace"), y("winorder"), Y, Y]),
+        Some([Y, y("displace"), Y, y("winorder"), Y, Y]),
     ),
     (
         "Keep a route in reserve, after the system's own",
         "ReserveRoutes",
-        Some([Y, y("macwatch"), Y, y("tunreserve"), y("tunreserve")]),
+        Some([
+            Y,
+            y("macwatch"),
+            y("tunreserve"),
+            Y,
+            y("tunreserve"),
+            y("tunreserve"),
+        ]),
     ),
     (
         "Choose whether the interface's network comes before the machine's",
         "PreferNetworks",
-        Some([Y, Y, Y, Y, Y]),
+        Some([Y, Y, Y, Y, Y, Y]),
     ),
     (
         "Give a route to the sockets bound to the interface alone",
@@ -311,6 +297,7 @@ const ROWS: &[(&str, &str, Option<[Cell; 5]>)] = &[
         Some([
             y("linscope"),
             y("macscope"),
+            y("iosscope"),
             y("winscope"),
             y("droidscope"),
             y("iosscope"),
@@ -319,17 +306,24 @@ const ROWS: &[(&str, &str, Option<[Cell; 5]>)] = &[
     (
         "Put its DNS servers before those of other interfaces",
         "PreferResolvers",
-        Some([y("resolved"), y("providerorder"), Y, Y, Y]),
+        Some([y("resolved"), Y, Y, Y, Y, Y]),
     ),
     (
         "Give a route an MTU of its own",
         "SetRouteMtus",
-        Some([Y, y("clamp"), y("clamp"), y("clamp"), y("clamp")]),
+        Some([
+            Y,
+            y("clamp"),
+            y("clamp"),
+            y("clamp"),
+            y("clamp"),
+            y("clamp"),
+        ]),
     ),
     (
         "Set the MAC address of a TAP interface",
         "SetMac",
-        Some([Y, Y, y("winmac"), Y, Y]),
+        Some([Y, Y, Y, y("winmac"), Y, Y]),
     ),
     (
         "Hand the interface over to another process",
@@ -337,6 +331,7 @@ const ROWS: &[(&str, &str, Option<[Cell; 5]>)] = &[
         Some([
             y("linrelay"),
             y("macrelay"),
+            y("iosgo"),
             y("relay"),
             y("oneapp"),
             y("iosgo"),
@@ -345,7 +340,7 @@ const ROWS: &[(&str, &str, Option<[Cell; 5]>)] = &[
     (
         "Ignore IPv6 router advertisements",
         "IgnoreAdvertisements",
-        Some([Y, Y, Y, y("dropadvert"), Y]),
+        Some([Y, Y, Y, Y, y("dropadvert"), Y]),
     ),
     (
         "Take only the routes from IPv6 router advertisements",
@@ -356,27 +351,28 @@ const ROWS: &[(&str, &str, Option<[Cell; 5]>)] = &[
             y("advert"),
             y("advert"),
             y("advert"),
+            y("advert"),
         ]),
     ),
     (
         "Read the system's interfaces",
         "ReadInterfaces",
-        Some([Y, Y, Y, Y, Y]),
+        Some([Y, Y, Y, Y, Y, Y]),
     ),
     (
         "Read the addresses of every interface",
         "ReadAddresses",
-        Some([Y, Y, Y, Y, Y]),
+        Some([Y, Y, Y, Y, Y, Y]),
     ),
     (
         "Read the system's routes",
         "ReadRoutes",
-        Some([Y, Y, Y, Y, Y]),
+        Some([Y, Y, Y, Y, Y, Y]),
     ),
     (
         "Read the DNS servers in use",
         "ReadResolvers",
-        Some([Y, Y, Y, Y, Y]),
+        Some([Y, Y, Y, Y, Y, Y]),
     ),
     (
         "**For special cases, where the system allows it**",
@@ -386,19 +382,27 @@ const ROWS: &[(&str, &str, Option<[Cell; 5]>)] = &[
     (
         "Create a native TAP interface, which carries frames of every EtherType and can be bridged",
         "CreateNativeTap",
-        Some([Y, y("feth"), y("tapwin"), x("notap"), x("notap")]),
+        Some([
+            Y,
+            y("feth"),
+            x("notap"),
+            y("tapwin"),
+            x("notap"),
+            x("notap"),
+        ]),
     ),
     (
         "Choose the interface's name",
         "ChooseName",
-        Some([Y, x("names"), Y, x("names"), x("names")]),
+        Some([Y, x("names"), x("names"), Y, x("names"), x("names")]),
     ),
     (
         "Set DNS servers for some domains alone, for split DNS",
         "SetDomainResolvers",
         Some([
             y("whereresolved"),
-            y("macnedns"),
+            Y,
+            y("nedns"),
             Y,
             x("alldns"),
             y("nedns"),
@@ -407,7 +411,14 @@ const ROWS: &[(&str, &str, Option<[Cell; 5]>)] = &[
     (
         "Set forwarding for the interface alone",
         "SetInterfaceForwarding",
-        Some([y("linfwd"), x("macfwd"), Y, x("appsetfwd"), x("appsetfwd")]),
+        Some([
+            y("linfwd"),
+            x("macfwd"),
+            x("appsetfwd"),
+            Y,
+            x("appsetfwd"),
+            x("appsetfwd"),
+        ]),
     ),
     (
         "Keep the system's local name lookups (LLMNR, Multicast DNS) off the interface",
@@ -415,6 +426,7 @@ const ROWS: &[(&str, &str, Option<[Cell; 5]>)] = &[
         Some([
             y("whereresolved"),
             x("maclocal"),
+            x("applocal"),
             x("winlocal"),
             x("applocal"),
             x("applocal"),
@@ -423,47 +435,54 @@ const ROWS: &[(&str, &str, Option<[Cell; 5]>)] = &[
     (
         "Read whether the system forwards packets",
         "ReadForwarding",
-        Some([Y, Y, Y, Y, x("appreadfwd")]),
+        Some([Y, Y, Y, Y, Y, x("appreadfwd")]),
     ),
     (
         "Read the DNS servers of some domains alone",
         "ReadDomainResolvers",
-        Some([y("whereresolved"), Y, Y, x("alldns"), x("iosdns")]),
+        Some([y("whereresolved"), Y, Y, Y, x("alldns"), x("iosdns")]),
     ),
     (
         "Change the routes of other interfaces",
         "ChangeRoutes",
-        Some([Y, y("macapp"), Y, x("app"), x("app")]),
+        Some([Y, Y, x("app"), Y, x("app"), x("app")]),
     ),
     (
         "Change the addresses of other interfaces",
         "ChangeAddresses",
-        Some([Y, y("macapp"), Y, x("app"), x("app")]),
+        Some([Y, Y, x("app"), Y, x("app"), x("app")]),
     ),
     (
         "Change the DNS servers of other interfaces",
         "ChangeResolvers",
-        Some([y("resolved"), y("macapp"), Y, x("app"), x("app")]),
+        Some([y("resolved"), Y, x("app"), Y, x("app"), x("app")]),
     ),
     (
         "Change the DNS servers of some domains alone on other interfaces",
         "ChangeDomainResolvers",
-        Some([y("whereresolved"), y("macapp"), Y, x("app"), x("app")]),
+        Some([y("whereresolved"), Y, x("app"), Y, x("app"), x("app")]),
     ),
     (
         "Change whether the system forwards packets",
         "ChangeForwarding",
-        Some([Y, y("macapp"), Y, x("app"), x("app")]),
+        Some([Y, Y, x("app"), Y, x("app"), x("app")]),
     ),
     (
         "Change the MTU of a route through other interfaces",
         "ChangeRouteMtus",
-        Some([Y, x("mactcp"), x("winmtu"), x("app"), x("app")]),
+        Some([Y, x("mactcp"), x("app"), x("winmtu"), x("app"), x("app")]),
     ),
     (
         "Use Linux's routing rules and tables",
         "UseRoutingRules",
-        Some([Y, x("policy"), x("policy"), x("policy"), x("policy")]),
+        Some([
+            Y,
+            x("policy"),
+            x("policy"),
+            x("policy"),
+            x("policy"),
+            x("policy"),
+        ]),
     ),
 ];
 
@@ -502,12 +521,12 @@ fn wrapped(lead: &str, text: &str) -> String {
 fn table() -> Result<String, Box<dyn Error>> {
     let mut order: Vec<&str> = Vec::new();
     let mut out = String::from(
-        "| Feature | Flag in `Capability` | Linux | macOS | Windows | Android | iOS |\n\
-         |---------|------|:-----:|:-----:|:-------:|:-------:|:---:|\n",
+        "| Feature | Flag in `Capability` | Linux | macOS (root) | macOS (app extension) | Windows | Android | iOS |\n\
+         |---------|------|:-----:|:-----:|:-----:|:-------:|:-------:|:---:|\n",
     );
     for (feature, flag, cells) in ROWS {
         let Some(cells) = cells else {
-            out.push_str(&format!("| {feature} | | | | | | |\n"));
+            out.push_str(&format!("| {feature} | | | | | | | |\n"));
             continue;
         };
         out.push_str(&format!("| {feature} | `{flag}`"));

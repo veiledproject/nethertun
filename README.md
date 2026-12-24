@@ -130,59 +130,63 @@ them. A number points to a note below the table. The flag is a variant of
 `Capability`, which a program can ask for at run time, as in
 `supported(Capability::SetResolvers)`.
 
-| Feature | Flag in `Capability` | Linux | macOS | Windows | Android | iOS |
-|---------|------|:-----:|:-----:|:-------:|:-------:|:---:|
-| **The core, on every system** | | | | | | |
-| Create a TUN interface, which carries IP packets | `CreateTun` | ✅ | ✅ | ✅ | ✅¹ | ✅¹ |
-| Create an emulated TAP interface, which carries Ethernet frames of IPv4 and IPv6 | `CreateEmulatedTap` | ✅² | ✅² | ✅² | ✅² | ✅² |
-| Give it IPv4 and IPv6 addresses | `SetAddresses` | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Set its MTU | `SetMtu` | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Route chosen networks through it, for a split tunnel | `SetRoutes` | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Route all traffic through it, for a full tunnel | `RouteAllTraffic` | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Set its DNS servers | `SetResolvers` | ✅³ | ✅ | ✅ | ✅ | ✅ |
-| Update its addresses, routes and DNS servers while it runs | `UpdateWhileRunning` | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Close an interface while other threads use it | `CloseInterface` | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Keep a connection outside the tunnel | `ProtectSocket` | ✅⁴ | ✅⁵ | ✅⁴ | ✅ | ✅ |
-| Bind a socket to an interface | `BindSocket` | ✅⁶ | ✅⁷ | ✅ | ✅⁸ | ✅⁹ |
-| Watch interfaces, addresses and routes for changes | `WatchChanges` | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Clean up after a crash | `CleanUpAfterCrash` | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Undo everything a program set up, in one call | `UndoRun` | ✅ | ✅ | ✅ | ✅ | ✅ |
-| **More, on every system** | | | | | | |
-| Put a route before the system's own | `PreferRoutes` | ✅ | ✅¹⁰ | ✅¹¹ | ✅ | ✅ |
-| Keep a route in reserve, after the system's own | `ReserveRoutes` | ✅ | ✅¹² | ✅ | ✅¹³ | ✅¹³ |
-| Choose whether the interface's network comes before the machine's | `PreferNetworks` | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Give a route to the sockets bound to the interface alone | `ScopeRoutes` | ✅¹⁴ | ✅¹⁵ | ✅¹⁶ | ✅¹⁷ | ✅¹⁸ |
-| Put its DNS servers before those of other interfaces | `PreferResolvers` | ✅³ | ✅¹⁹ | ✅ | ✅ | ✅ |
-| Give a route an MTU of its own | `SetRouteMtus` | ✅ | ✅²⁰ | ✅²⁰ | ✅²⁰ | ✅²⁰ |
-| Set the MAC address of a TAP interface | `SetMac` | ✅ | ✅ | ✅²¹ | ✅ | ✅ |
-| Hand the interface over to another process | `HandOverDevice` | ✅²² | ✅²³ | ✅²⁴ | ✅²⁵ | ✅²⁶ |
-| Ignore IPv6 router advertisements | `IgnoreAdvertisements` | ✅ | ✅ | ✅ | ✅²⁷ | ✅ |
-| Take only the routes from IPv6 router advertisements | `UseAdvertisedRoutes` | ✅²⁸ | ✅²⁸ | ✅²⁸ | ✅²⁸ | ✅²⁸ |
-| Read the system's interfaces | `ReadInterfaces` | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Read the addresses of every interface | `ReadAddresses` | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Read the system's routes | `ReadRoutes` | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Read the DNS servers in use | `ReadResolvers` | ✅ | ✅ | ✅ | ✅ | ✅ |
-| **For special cases, where the system allows it** | | | | | | |
-| Create a native TAP interface, which carries frames of every EtherType and can be bridged | `CreateNativeTap` | ✅ | ✅²⁹ | ✅³⁰ | ❌³¹ | ❌³¹ |
-| Choose the interface's name | `ChooseName` | ✅ | ❌³² | ✅ | ❌³² | ❌³² |
-| Set DNS servers for some domains alone, for split DNS | `SetDomainResolvers` | ✅³³ | ✅³⁴ | ✅ | ❌³⁵ | ✅³⁶ |
-| Set forwarding for the interface alone | `SetInterfaceForwarding` | ✅³⁷ | ❌³⁸ | ✅ | ❌³⁹ | ❌³⁹ |
-| Keep the system's local name lookups (LLMNR, Multicast DNS) off the interface | `DisableLocalNames` | ✅³³ | ❌⁴⁰ | ❌⁴¹ | ❌⁴² | ❌⁴² |
-| Read whether the system forwards packets | `ReadForwarding` | ✅ | ✅ | ✅ | ✅ | ❌⁴³ |
-| Read the DNS servers of some domains alone | `ReadDomainResolvers` | ✅³³ | ✅ | ✅ | ❌³⁵ | ❌⁴⁴ |
-| Change the routes of other interfaces | `ChangeRoutes` | ✅ | ✅⁴⁵ | ✅ | ❌⁴⁶ | ❌⁴⁶ |
-| Change the addresses of other interfaces | `ChangeAddresses` | ✅ | ✅⁴⁵ | ✅ | ❌⁴⁶ | ❌⁴⁶ |
-| Change the DNS servers of other interfaces | `ChangeResolvers` | ✅³ | ✅⁴⁵ | ✅ | ❌⁴⁶ | ❌⁴⁶ |
-| Change the DNS servers of some domains alone on other interfaces | `ChangeDomainResolvers` | ✅³³ | ✅⁴⁵ | ✅ | ❌⁴⁶ | ❌⁴⁶ |
-| Change whether the system forwards packets | `ChangeForwarding` | ✅ | ✅⁴⁵ | ✅ | ❌⁴⁶ | ❌⁴⁶ |
-| Change the MTU of a route through other interfaces | `ChangeRouteMtus` | ✅ | ❌⁴⁷ | ❌⁴⁸ | ❌⁴⁶ | ❌⁴⁶ |
-| Use Linux's routing rules and tables | `UseRoutingRules` | ✅ | ❌⁴⁹ | ❌⁴⁹ | ❌⁴⁹ | ❌⁴⁹ |
+macOS has two columns, since what a program can do there depends on how it runs:
+as root, or as the Network Extension of an app, in its sandbox. It is one build
+with one API, and `supported` answers for the way the program runs.
+
+| Feature | Flag in `Capability` | Linux | macOS (root) | macOS (app extension) | Windows | Android | iOS |
+|---------|------|:-----:|:-----:|:-----:|:-------:|:-------:|:---:|
+| **The core, on every system** | | | | | | | |
+| Create a TUN interface, which carries IP packets | `CreateTun` | ✅ | ✅ | ✅¹ | ✅ | ✅¹ | ✅¹ |
+| Create an emulated TAP interface, which carries Ethernet frames of IPv4 and IPv6 | `CreateEmulatedTap` | ✅² | ✅² | ✅² | ✅² | ✅² | ✅² |
+| Give it IPv4 and IPv6 addresses | `SetAddresses` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Set its MTU | `SetMtu` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Route chosen networks through it, for a split tunnel | `SetRoutes` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Route all traffic through it, for a full tunnel | `RouteAllTraffic` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Set its DNS servers | `SetResolvers` | ✅³ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Update its addresses, routes and DNS servers while it runs | `UpdateWhileRunning` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Close an interface while other threads use it | `CloseInterface` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Keep a connection outside the tunnel | `ProtectSocket` | ✅⁴ | ✅⁴ | ✅ | ✅⁴ | ✅ | ✅ |
+| Bind a socket to an interface | `BindSocket` | ✅⁵ | ✅ | ✅⁶ | ✅ | ✅⁷ | ✅⁶ |
+| Watch interfaces, addresses and routes for changes | `WatchChanges` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Clean up after a crash | `CleanUpAfterCrash` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Undo everything a program set up, in one call | `UndoRun` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| **More, on every system** | | | | | | | |
+| Put a route before the system's own | `PreferRoutes` | ✅ | ✅⁸ | ✅ | ✅⁹ | ✅ | ✅ |
+| Keep a route in reserve, after the system's own | `ReserveRoutes` | ✅ | ✅¹⁰ | ✅¹¹ | ✅ | ✅¹¹ | ✅¹¹ |
+| Choose whether the interface's network comes before the machine's | `PreferNetworks` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Give a route to the sockets bound to the interface alone | `ScopeRoutes` | ✅¹² | ✅¹³ | ✅¹⁴ | ✅¹⁵ | ✅¹⁶ | ✅¹⁴ |
+| Put its DNS servers before those of other interfaces | `PreferResolvers` | ✅³ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Give a route an MTU of its own | `SetRouteMtus` | ✅ | ✅¹⁷ | ✅¹⁷ | ✅¹⁷ | ✅¹⁷ | ✅¹⁷ |
+| Set the MAC address of a TAP interface | `SetMac` | ✅ | ✅ | ✅ | ✅¹⁸ | ✅ | ✅ |
+| Hand the interface over to another process | `HandOverDevice` | ✅¹⁹ | ✅²⁰ | ✅²¹ | ✅²² | ✅²³ | ✅²¹ |
+| Ignore IPv6 router advertisements | `IgnoreAdvertisements` | ✅ | ✅ | ✅ | ✅ | ✅²⁴ | ✅ |
+| Take only the routes from IPv6 router advertisements | `UseAdvertisedRoutes` | ✅²⁵ | ✅²⁵ | ✅²⁵ | ✅²⁵ | ✅²⁵ | ✅²⁵ |
+| Read the system's interfaces | `ReadInterfaces` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Read the addresses of every interface | `ReadAddresses` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Read the system's routes | `ReadRoutes` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Read the DNS servers in use | `ReadResolvers` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| **For special cases, where the system allows it** | | | | | | | |
+| Create a native TAP interface, which carries frames of every EtherType and can be bridged | `CreateNativeTap` | ✅ | ✅²⁶ | ❌²⁷ | ✅²⁸ | ❌²⁷ | ❌²⁷ |
+| Choose the interface's name | `ChooseName` | ✅ | ❌²⁹ | ❌²⁹ | ✅ | ❌²⁹ | ❌²⁹ |
+| Set DNS servers for some domains alone, for split DNS | `SetDomainResolvers` | ✅³⁰ | ✅ | ✅³¹ | ✅ | ❌³² | ✅³¹ |
+| Set forwarding for the interface alone | `SetInterfaceForwarding` | ✅³³ | ❌³⁴ | ❌³⁵ | ✅ | ❌³⁵ | ❌³⁵ |
+| Keep the system's local name lookups (LLMNR, Multicast DNS) off the interface | `DisableLocalNames` | ✅³⁰ | ❌³⁶ | ❌³⁷ | ❌³⁸ | ❌³⁷ | ❌³⁷ |
+| Read whether the system forwards packets | `ReadForwarding` | ✅ | ✅ | ✅ | ✅ | ✅ | ❌³⁹ |
+| Read the DNS servers of some domains alone | `ReadDomainResolvers` | ✅³⁰ | ✅ | ✅ | ✅ | ❌³² | ❌⁴⁰ |
+| Change the routes of other interfaces | `ChangeRoutes` | ✅ | ✅ | ❌⁴¹ | ✅ | ❌⁴¹ | ❌⁴¹ |
+| Change the addresses of other interfaces | `ChangeAddresses` | ✅ | ✅ | ❌⁴¹ | ✅ | ❌⁴¹ | ❌⁴¹ |
+| Change the DNS servers of other interfaces | `ChangeResolvers` | ✅³ | ✅ | ❌⁴¹ | ✅ | ❌⁴¹ | ❌⁴¹ |
+| Change the DNS servers of some domains alone on other interfaces | `ChangeDomainResolvers` | ✅³⁰ | ✅ | ❌⁴¹ | ✅ | ❌⁴¹ | ❌⁴¹ |
+| Change whether the system forwards packets | `ChangeForwarding` | ✅ | ✅ | ❌⁴¹ | ✅ | ❌⁴¹ | ❌⁴¹ |
+| Change the MTU of a route through other interfaces | `ChangeRouteMtus` | ✅ | ❌⁴² | ❌⁴¹ | ❌⁴³ | ❌⁴¹ | ❌⁴¹ |
+| Use Linux's routing rules and tables | `UseRoutingRules` | ✅ | ❌⁴⁴ | ❌⁴⁴ | ❌⁴⁴ | ❌⁴⁴ | ❌⁴⁴ |
 
 <details>
-<summary>Notes 1 to 49</summary>
+<summary>Notes 1 to 44</summary>
 
 1. Through the tunnel the system makes for a VPN app: `VpnService` on
-   Android, a packet tunnel provider on iOS.
+   Android, a packet tunnel provider on Apple's systems.
 2. Over a TUN interface, so it cannot join a bridge of the system's.
    `Tap::create` takes a native TAP interface instead where
    `CreateNativeTap` is supported, unless told otherwise. Through an
@@ -195,123 +199,102 @@ them. A number points to a note below the table. The flag is a variant of
    alone. In the machine's own network namespace alone.
 4. By binding it to the interface of the system's first default route
    that leaves by another interface.
-5. By binding it to the interface of the system's first default route
-   that leaves by another interface. In a program set up with a Network
-   Extension's packet tunnel, the provider's own sockets leave outside
-   the tunnel already.
-6. The socket enters the interface for any IPv4 destination, whatever
+5. The socket enters the interface for any IPv4 destination, whatever
    routes it has. It takes Linux 5.1, and before 5.7 another right: see
    [Rights on Linux](REFERENCE.md#rights-on-linux).
-7. In a Network Extension's packet tunnel, a socket bound to the tunnel
-   enters it for any destination, whatever routes the tunnel has.
-8. To the system's network on that interface. A socket bound to the
+6. A socket bound to a tunnel enters it for any destination, whatever
+   routes the tunnel has.
+7. To the system's network on that interface. A socket bound to the
    program's own tunnel enters it for any IPv4 destination, whatever
    routes it has, from Linux 5.7; before that, one no route of the
    tunnel leads to leaves by the network beneath.
-9. A socket bound to a tunnel enters it for any destination, whatever
-   routes the tunnel has.
-10. Nethertun puts the route in place of the system's route to the same
-    destination while it lives, and puts the system's back.
-11. Windows adds an interface's own metric to its routes'. Where a route
-    of the program's through an interface would not come first,
-    Nethertun raises the metrics of the routes after it just enough, and
-    puts the system's back when it goes.
-12. Nethertun follows the routing socket, and puts the route in place
+8. Nethertun puts the route in place of the system's route to the same
+   destination while it lives, and puts the system's back.
+9. Windows adds an interface's own metric to its routes'. Where a route
+   of the program's through an interface would not come first, Nethertun
+   raises the metrics of the routes after it just enough, and puts the
+   system's back when it goes.
+10. Nethertun follows the routing socket, and puts the route in place
     when the system's route goes.
-13. A tunnel takes every route of its own over the system's, so
+11. A tunnel takes every route of its own over the system's, so
     Nethertun holds the route out of it while the system has a route to
     its destination through another interface, and puts it in when the
     system has none.
-14. Through a routing table and rule of Nethertun's own for the
+12. Through a routing table and rule of Nethertun's own for the
     interface, whose index is at most 65535.
-15. Through the primary interface, the one of the system's first default
+13. Through the primary interface, the one of the system's first default
     route, sockets bound to no interface take the route too, since macOS
-    looks their routes up on that interface. In a Network Extension's
-    packet tunnel, bound sockets enter the tunnel by a route of the
-    system's own, as on iOS.
-16. Nethertun gives the route the highest metric, which a socket bound
+    looks their routes up on that interface.
+14. Bound sockets enter the tunnel by a route of the system's own, with
+    or without this one. Nethertun keeps this one from every other
+    socket, and `route::list` shows the system's in its place.
+15. Nethertun gives the route the highest metric, which a socket bound
     to the interface still takes, and where no other route to the
     destination is there, adds a copy of the route other sockets take
     there otherwise. Where that route leaves by the same interface, or
     none covers the destination, other sockets take the scoped route
     too.
-17. Where the kernel is Linux 5.7 or later, and of IPv4: one of IPv6
+16. Where the kernel is Linux 5.7 or later, and of IPv4: one of IPv6
     fails with `Unsupported`. Bound sockets enter the tunnel with or
     without this one. Nethertun keeps it from every other socket, and
     `route::list` leaves it out.
-18. Bound sockets enter the tunnel by a route of iOS's own, with or
-    without this one. Nethertun keeps this one from every other socket,
-    and `route::list` shows iOS's in its place.
-19. In a program set up with a Network Extension's packet tunnel,
-    through the description alone: another set for the same names is
-    refused.
-20. Nethertun sends a packet that may be fragmented in fragments no
+17. Nethertun sends a packet that may be fragmented in fragments no
     longer than the MTU, and tells the sender of one that may not, as
     Linux does itself.
-21. A running TAP adapter takes a new MAC by restarting beneath the
+18. A running TAP adapter takes a new MAC by restarting beneath the
     program's device.
-22. The device's descriptor passes to the engine. Where Nethertun does
+19. The device's descriptor passes to the engine. Where Nethertun does
     work in the device, for an emulated TAP interface, or advertisements
     the interface ignores or takes routes alone from, the helper relays
     the packets through a pair of sockets instead.
-23. The helper relays the packets through a pair of sockets, behind the
-    same calls. A Network Extension and its app meet in the folder of
-    their app group that `Setup::with_handover_folder` names.
-24. Wintun lets no session be handed on, so the helper relays the
-    packets through a named pipe open to the engine's account alone.
-25. Between the processes of one app, which share its user; the helper
-    relays the packets through a pair of sockets, since the crate holds
-    a tunnel's packets to its route MTUs.
-26. Between an app and its extension, in the folder of their app group
+20. The helper relays the packets through a pair of sockets, behind the
+    same calls.
+21. Between an app and its extension, in the folder of their app group
     that `Setup::with_handover_folder` names. The extension relays the
     packets.
-27. Nethertun keeps the advertisements and redirects the program writes
+22. Wintun lets no session be handed on, so the helper relays the
+    packets through a named pipe open to the engine's account alone.
+23. Between the processes of one app, which share its user; the helper
+    relays the packets through a pair of sockets, since the crate holds
+    a tunnel's packets to its route MTUs.
+24. Nethertun keeps the advertisements and redirects the program writes
     from the system, which an app cannot tell to ignore them.
-28. Nethertun reads the advertisements the program writes, takes the
+25. Nethertun reads the advertisements the program writes, takes the
     routes they name through the router, and lets nothing else of them
     reach the system.
-29. Where the program is not set up with a Network Extension's packet
-    tunnel, which carries IP alone: a pair of `feth` interfaces, read
-    and written through BPF.
-30. Where the package of OpenVPN's `tap-windows6` driver is in the
+26. A pair of `feth` interfaces, read and written through BPF.
+27. An app gets an IP tunnel alone.
+28. Where the package of OpenVPN's `tap-windows6` driver is in the
     driver store and the program runs natively. Windows lets only a
     native process install the package with `install_tap_driver` or make
     an adapter from it. Under x64 emulation on Arm, `TapMode::Auto` uses
     Wintun.
-31. The system has no TAP interface; an app gets an IP tunnel alone.
-32. The system names the interface itself. Asking for a name is no
+29. The system names the interface itself. Asking for a name is no
     error: the interface tells the one it got.
-33. Where systemd-resolved runs, in the machine's own network namespace
+30. Where systemd-resolved runs, in the machine's own network namespace
     alone.
-34. In a program set up with a Network Extension's packet tunnel, not
-    beside a default route through the tunnel, where the system asks the
-    tunnel's DNS servers for every name.
-35. The system gives every name to a network's DNS servers, whatever its
-    domain.
-36. Not beside a default route through the tunnel, where the system asks
+31. Not beside a default route through the tunnel, where the system asks
     the tunnel's DNS servers for every name.
-37. IPv6 for one interface from Linux 6.17, which forces it; before
+32. The system gives every name to a network's DNS servers, whatever its
+    domain.
+33. IPv6 for one interface from Linux 6.17, which forces it; before
     that, IPv6 follows the system's setting.
-38. macOS forwards for all interfaces at once; `system::set_forwarding`
+34. macOS forwards for all interfaces at once; `system::set_forwarding`
     sets it.
-39. An app may not change how the system forwards.
-40. macOS has no such setting for one interface.
-41. Windows can turn LLMNR off for one interface, but not Multicast DNS.
-42. An app may not change how the system looks names up on its tunnel.
-43. The system does not tell an app.
-44. iOS tells an app only the DNS servers it asks for every name.
+35. An app may not change how the system forwards.
+36. macOS has no such setting for one interface.
+37. An app may not change how the system looks names up on its tunnel.
+38. Windows can turn LLMNR off for one interface, but not Multicast DNS.
+39. The system does not tell an app.
+40. iOS tells an app only the DNS servers it asks for every name.
     `resolver::list` leaves the others out.
-45. Where the program is not itself an app's Network Extension, which
-    may change nothing of the system's, nor of another interface. What
-    it sets for its own tunnel, and what it reads, are in the parts
-    above.
-46. An app may change nothing of the system's, nor of another interface.
+41. An app may change nothing of the system's, nor of another interface.
     What it sets for its own tunnel, and what it reads, are in the parts
     above.
-47. macOS keeps the MTU with the route, but holds only TCP to it, and
+42. macOS keeps the MTU with the route, but holds only TCP to it, and
     UDP on a host route alone.
-48. Windows keeps no MTU with a route.
-49. No other system has policy routing.
+43. Windows keeps no MTU with a route.
+44. No other system has policy routing.
 
 </details>
 
@@ -346,7 +329,7 @@ cargo run --example capabilities
 | Platform | A TUN interface is | A native TAP interface is | What it needs |
 |--------|--------------------|---------------------------|---------------|
 | Linux | The kernel's TUN device | The kernel's TAP device | `CAP_NET_ADMIN`, which root holds |
-| macOS | A utun | A pair of `feth` interfaces | root, or a Network Extension |
+| macOS | A utun, or the app's packet tunnel | A pair of `feth` interfaces, as root | root, or a Network Extension |
 | Windows | A Wintun adapter | A `tap-windows6` adapter | An administrator, and `wintun.dll` or, for native TAP, the driver |
 | Android | The app's `VpnService` tunnel | None, so it is emulated | A VPN app the user allows |
 | iOS, iPadOS | The app's packet tunnel | None, so it is emulated | A Network Extension |

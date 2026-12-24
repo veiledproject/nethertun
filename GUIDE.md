@@ -501,8 +501,8 @@ it acts on:
 
 The interface with its addresses, routes and DNS servers works on every
 system. Reading and changing are apart, since a system may allow one alone: an
-app on Android or iOS reads the routes of other interfaces and may not change
-them.
+app on Android or iOS, or in a Network Extension on macOS, reads the routes of
+other interfaces and may not change them.
 
 Two calls succeed where the capability is missing. A valid name is ignored where
 the system names interfaces itself, without `ChooseName`. `resolver::list` leaves
