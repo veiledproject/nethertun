@@ -125,7 +125,7 @@ fn mode() -> Mode {
 
 /// Returns whether this process may change nothing of the system's own: it
 /// runs as another account than the system's, or in an app's sandbox.
-fn powerless() -> bool {
+pub(crate) fn powerless() -> bool {
     crate::sys::fdpass::euid() != 0 || shut_out()
 }
 
@@ -385,12 +385,8 @@ fn still(index: u32, name: &str) -> io::Result<bool> {
 }
 
 /// Opens the lock file of `tag`, which one running process at a time
-/// holds; `None` where there is none to hold, as for a program that has a
-/// packet tunnel alone.
+/// holds; `None` where there is none to hold.
 pub(crate) fn tag_lock(tag: u8) -> io::Result<Option<File>> {
-    if mode() == Mode::Confined {
-        return Ok(None);
-    }
     ledger::lock_file(tag)
 }
 
@@ -398,12 +394,8 @@ pub(crate) fn tag_lock(tag: u8) -> io::Result<Option<File>> {
 /// through interfaces that stay. Each line stays in the ledger until what
 /// it names is taken back, so that a run killed part way, or a line whose
 /// undoing fails, leaves the rest for the next run, and the call fails.
-/// A program that has a packet tunnel alone leaves nothing: the tunnel's
-/// settings go with its provider.
+/// The caller holds the tag's lock.
 pub(crate) fn cleanup(tag: u8) -> io::Result<()> {
-    if mode() == Mode::Confined {
-        return Ok(());
-    }
     let mut failed = resolver::remove_tagged(tag).err();
     let mut routes: Vec<String> = Vec::new();
     let mut displaced: Vec<String> = Vec::new();
@@ -4207,14 +4199,19 @@ mod tests {
             supported(Capability::ChangeRoutes),
             supported(Capability::SetDomainResolvers),
         ];
-        // Without the system's rights, a tag is held by nobody, and nothing
-        // is left to clean up.
+        // Without the system's rights, a tag is taken without its lock, and
+        // undoing it once the setup changed touches no other process's.
         let confined = powerless();
+        let tag = crate::Tag::new(174).unwrap();
         if confined {
-            assert!(tag_lock(174).unwrap().is_none());
-            cleanup(174).unwrap();
+            tag.clean_up().unwrap();
+            assert_eq!(crate::iface::took(tag), crate::iface::Hold::Here);
         }
         crate::setup(&crate::Setup::new().without_system_tunnel()).unwrap();
+        if confined {
+            tag.undo().unwrap();
+            assert_eq!(crate::iface::took(tag), crate::iface::Hold::Here);
+        }
         assert_eq!(held, [false, !confined, true]);
         assert!(supported(Capability::CreateNativeTap));
         assert!(supported(Capability::ChangeRoutes));

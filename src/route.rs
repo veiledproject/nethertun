@@ -394,10 +394,11 @@ fn add_route(interface: u32, route: &Route, tag: Option<Tag>, advertised: bool) 
     crate::iface::emulated_route(interface, route, &|| {
         format!("adding the route {route} through interface {interface}")
     })?;
+    let what = || format!("adding the route {route} through interface {interface}");
+    crate::clamp::check(interface, route, &what)?;
     let _pass = crate::iface::clean(tag)?;
     present(interface)?;
     let tag = tag.map_or(UNTAGGED, Tag::get);
-    let what = || format!("adding the route {route} through interface {interface}");
     let _turn = turn();
     let learned = crate::advert::owns(interface, route);
     if advertised && !learned {
@@ -573,10 +574,11 @@ pub fn replace(interface: u32, route: &Route, tag: Option<Tag>) -> Result<()> {
     crate::iface::emulated_route(interface, route, &|| {
         format!("putting the route {route} through interface {interface} in place")
     })?;
+    let what = || format!("putting the route {route} through interface {interface} in place");
+    crate::clamp::check(interface, route, &what)?;
     let _pass = crate::iface::clean(tag)?;
     present(interface)?;
     let tag = tag.map_or(UNTAGGED, Tag::get);
-    let what = || format!("putting the route {route} through interface {interface} in place");
     let _turn = turn();
     room(interface, route, &what)?;
     let before = crate::prefer::entry(interface, route);

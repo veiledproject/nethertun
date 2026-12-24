@@ -117,16 +117,34 @@ pub(crate) fn add(index: u32, route: &Route, what: &dyn Fn() -> String) -> Resul
             inner.added.push((route.without_mtu(), route.mtu()));
             Ok(given(route))
         }
-        None if route.mtu().is_some() => Err(Error::new(
-            ErrorKind::Unsupported,
-            format!(
-                "{}: a route's MTU through an interface the crate did not make is not supported on {}",
-                what(),
-                std::env::consts::OS
-            ),
-        )),
+        None if route.mtu().is_some() => Err(unlimited(what)),
         None => Ok(*route),
     }
+}
+
+/// Fails as [`add`] does for the MTU of `route`, where interface `index` is
+/// there and holds to none: before the call takes a tag or changes anything.
+pub(crate) fn check(index: u32, route: &Route, what: &dyn Fn() -> String) -> Result<()> {
+    if route.mtu().is_none()
+        || crate::supported(crate::Capability::ChangeRouteMtus)
+        || of(index).is_some()
+    {
+        return Ok(());
+    }
+    crate::route::present(index)?;
+    Err(unlimited(what))
+}
+
+/// The refusal of a route's MTU through an interface the crate did not make.
+fn unlimited(what: &dyn Fn() -> String) -> Error {
+    Error::new(
+        ErrorKind::Unsupported,
+        format!(
+            "{}: a route's MTU through an interface the crate did not make is not supported on {}",
+            what(),
+            std::env::consts::OS
+        ),
+    )
 }
 
 /// Returns `route` as the system was given it through interface `index`,
@@ -366,6 +384,11 @@ impl Mtus {
     /// prefix, and of those to one prefix the first by preference. A route
     /// in reserve the crate holds out of the interface leads nothing into
     /// it.
+    ///
+    /// Where that one is scoped and an unscoped one holds `dst` too, the first
+    /// carries the sockets bound to the interface and the second the others.
+    /// A packet does not tell which socket sent it, so the smaller MTU holds
+    /// for both.
     fn mtu_to(&self, dst: IpAddr) -> Option<u32> {
         let inner = self.lock();
         // Windows puts even a preferred scoped route after every
@@ -387,27 +410,39 @@ impl Mtus {
             .networks
             .iter()
             .chain(&inner.beside)
-            .map(|p| (*p, None, (false, crate::prefer::rank(None, true))));
+            .map(|p| (*p, None, (false, crate::prefer::rank(None, true)), false));
         let routes = inner
             .routes
             .iter()
             .filter(|r| !held_out(r) && !inner.displaced.contains(r))
-            .map(|r| (r.destination(), r.mtu(), rank(r)));
+            .map(|r| (r.destination(), r.mtu(), rank(r), r.is_scoped()));
         let added = inner
             .added
             .iter()
-            .map(|(r, m)| (r.destination(), *m, rank(r)));
+            .map(|(r, m)| (r.destination(), *m, rank(r), r.is_scoped()));
         // A route to an address's network comes before the network, which
         // has no MTU of its own. A route added beside the description comes
         // before the described route of the same destination and
         // preference, as it does in what the crate reads back: it put its
         // MTU in place of the description's.
-        added
+        let order = |(p, _, rank, _): &(Prefix, Option<u32>, _, bool)| {
+            (std::cmp::Reverse(p.prefix_len()), *rank)
+        };
+        let holding: Vec<_> = added
             .chain(routes)
             .chain(networks)
-            .filter(|(p, _, _)| p.contains(dst))
-            .min_by_key(|(p, _, rank)| (std::cmp::Reverse(p.prefix_len()), *rank))
-            .and_then(|(_, m, _)| m)
+            .filter(|(p, ..)| p.contains(dst))
+            .collect();
+        let first = holding.iter().min_by_key(|r| order(r))?;
+        let others = holding
+            .iter()
+            .filter(|(.., scoped)| first.3 && !scoped)
+            .min_by_key(|r| order(r));
+        [Some(first), others]
+            .into_iter()
+            .flatten()
+            .filter_map(|(_, m, ..)| *m)
+            .min()
     }
 
     /// Keeps `fragments` to be read after the one read now.
@@ -684,6 +719,28 @@ mod tests {
         limits.set(&[], &[ordinary]);
         limits.lock().added.push((scoped, None));
         assert_eq!(limits.mtu_to("10.76.0.9".parse().unwrap()), Some(1280));
+    }
+
+    #[test]
+    fn a_scoped_route_and_a_wider_one_hold_to_the_smaller_mtu() {
+        let route = |r: &str, mtu| Route::new(r.parse().unwrap()).with_mtu(mtu);
+        let wide = route("10.96.0.0/16", 1400);
+        let to = |routes: &[Route], dst: &str| {
+            let limits = Mtus::holding_reserve();
+            limits.set(&["10.7.0.2/24".parse().unwrap()], routes);
+            limits.mtu_to(dst.parse().unwrap())
+        };
+        let small = route("10.96.5.0/24", 1300).with_scope();
+        let large = route("10.96.5.0/24", 1480).with_scope();
+        assert_eq!(to(&[wide, small], "10.96.5.7"), Some(1300));
+        assert_eq!(to(&[wide, large], "10.96.5.7"), Some(1400));
+        assert_eq!(to(&[wide, small.without_mtu()], "10.96.5.7"), Some(1400));
+        // Beside the scoped route, and with it alone.
+        assert_eq!(to(&[wide, small], "10.96.6.7"), Some(1400));
+        assert_eq!(to(&[large], "10.96.5.7"), Some(1480));
+        // Of two unscoped ones, the longer is every socket's.
+        let long = route("10.96.5.0/24", 1480);
+        assert_eq!(to(&[wide, long], "10.96.5.7"), Some(1480));
     }
 
     #[test]

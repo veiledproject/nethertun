@@ -528,4 +528,34 @@ fn the_suite_passes_in_a_packet_tunnel() {
         records.last().is_some_and(|r| r.starts_with("tunnel DONE")),
         "the suite did not end"
     );
+    a_route_added_beside_the_settings_goes_with_the_interface(provider);
+}
+
+/// The provider's utun stays when the interface closes, and would keep a route
+/// the program added through it itself.
+fn a_route_added_beside_the_settings_goes_with_the_interface(provider: Id) {
+    use nethertun::{Config, Route, Setup, SystemTunnel, Tun, route};
+    // SAFETY: the provider lives while the process does.
+    let system = unsafe { SystemTunnel::apple(provider) };
+    nethertun::setup(&Setup::new().with_system_tunnel(system)).unwrap();
+    let config = Config::new("tun0").with_address("10.169.0.2/24".parse().unwrap());
+    let tun = Tun::create(&config).unwrap();
+    let index = tun.index();
+    let plain = Route::new("10.169.5.0/24".parse().unwrap());
+    let scoped = Route::new("10.169.6.0/24".parse().unwrap()).with_scope();
+    let held = |r: &Route| {
+        route::list()
+            .unwrap()
+            .iter()
+            .any(|l| l.index == index && l.route.destination() == r.destination())
+    };
+    for r in [&plain, &scoped] {
+        route::add(index, r, None).unwrap();
+        assert!(held(r), "{r} was not added");
+    }
+    tun.close().unwrap();
+    for r in [&plain, &scoped] {
+        assert!(!held(r), "{r} stayed");
+    }
+    nethertun::setup(&Setup::new().without_system_tunnel()).unwrap();
 }

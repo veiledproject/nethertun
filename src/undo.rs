@@ -247,7 +247,8 @@ pub(crate) fn undo(tag: Tag) -> Result<()> {
     let mut first = First(alone(n, until).err());
     // A tag the process never took marks nothing of its own: what an earlier
     // run left, or another process holds, is not this run's.
-    if !crate::iface::took(tag) {
+    let took = crate::iface::took(tag);
+    if took == crate::iface::Hold::No {
         return first.0.map_or(Ok(()), Err);
     }
     // Those above, whose devices have ended, and those a call made meanwhile.
@@ -279,7 +280,11 @@ pub(crate) fn undo(tag: Tag) -> Result<()> {
         first.of(crate::system::remove_address(index, address, Some(tag)));
     }
     // Then what the crate keeps no table of, such as rules and forwarding, by
-    // the record the next run would clean up by.
+    // the record the next run would clean up by. Without the tag's lock the
+    // record is another process's.
+    if took != crate::iface::Hold::Locked {
+        return first.0.map_or(Ok(()), Err);
+    }
     first.of(crate::sys::cleanup(n).map_err(|e| {
         Error::system(
             format!("undoing what the program set up with the tag {n}"),

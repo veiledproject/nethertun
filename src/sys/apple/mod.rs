@@ -292,14 +292,26 @@ impl Claim {
         claimed.push(provider);
         Ok(Claim(system.clone()))
     }
+
+    /// Keeps the provider of `system` claimed beside the device that claimed
+    /// it, until both let go.
+    pub(crate) fn join(system: &SystemTunnel) -> Claim {
+        CLAIMED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(provider_of(system));
+        Claim(system.clone())
+    }
 }
 
 impl Drop for Claim {
     fn drop(&mut self) {
-        CLAIMED
+        let mut claimed = CLAIMED
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .retain(|p| *p != provider_of(&self.0));
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(i) = claimed.iter().position(|p| *p == provider_of(&self.0)) {
+            claimed.swap_remove(i);
+        }
     }
 }
 

@@ -7,6 +7,7 @@ use std::io;
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use super::Claim;
 use super::ne::{self, Settings};
 use super::rtsock;
 use crate::config::{Prefix, Route};
@@ -44,6 +45,9 @@ struct Given {
     handed: bool,
     /// Set when the interface goes: nothing reaches the provider after.
     closed: bool,
+    /// The provider, claimed until it cleared the settings: another interface
+    /// made of it before would lose its own to a later try.
+    claim: Option<Claim>,
 }
 
 impl Tunnel {
@@ -53,7 +57,10 @@ impl Tunnel {
             name: name.to_string(),
             index,
             settings: Mutex::new(Settings::default()),
-            given: Mutex::new(Given::default()),
+            given: Mutex::new(Given {
+                claim: Some(Claim::join(system)),
+                ..Given::default()
+            }),
         }
     }
 
@@ -138,6 +145,7 @@ impl Tunnel {
             self.hand(None)?;
             given.handed = false;
         }
+        given.claim = None;
         Ok(())
     }
 
@@ -420,8 +428,15 @@ mod tests {
         // A close the provider refuses fails, and the next asks it again.
         assert!(t.close().is_err());
         assert_eq!(handed(), [true, true, false]);
+        // No other interface takes the provider in between, whose settings
+        // that would clear.
+        assert_eq!(
+            Claim::take(&t.system).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
         answer(Answer::Took);
         t.close().unwrap();
+        drop(Claim::take(&t.system).unwrap());
         assert_eq!(handed(), [true, true, false, false]);
         // Nothing reaches the provider once the interface goes.
         t.commit().unwrap();

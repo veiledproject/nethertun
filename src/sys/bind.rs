@@ -142,7 +142,7 @@ fn set_int(fd: c_int, level: c_int, name: c_int, value: c_int) -> io::Result<()>
     if unsafe { getsockopt(fd, level, name, (&raw mut now).cast(), &raw mut got) } < 0 {
         return Err(io::Error::last_os_error());
     }
-    if now != value {
+    if got != len || now != value {
         return Err(io::Error::other(
             "the socket does not hold the interface set",
         ));
@@ -262,6 +262,9 @@ pub(crate) fn is_ipv6(fd: i64) -> io::Result<bool> {
         return Err(io::Error::last_os_error());
     }
     // A `struct sockaddr` starts with its length, then its family.
+    if len < 2 {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
     Ok(address[1] == AF_INET6_MACOS)
 }
 

@@ -22,7 +22,7 @@ use crate::tunnel::Handed;
 fn unsupported(what: &str) -> io::Error {
     io::Error::new(
         io::ErrorKind::Unsupported,
-        format!("{what} is not supported on ios"),
+        format!("{what} is not supported on {}", std::env::consts::OS),
     )
 }
 
@@ -85,7 +85,7 @@ pub(crate) fn create(
     let Some(system) = system.filter(|s| matches!(s.0, Handed::Apple { .. })) else {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "on ios an app makes no interface itself: give nethertun::setup the tunnel of its packet tunnel provider first",
+            "an app makes no interface itself here: give nethertun::setup the tunnel of its packet tunnel provider first",
         ));
     };
     if kind == Kind::Tap {

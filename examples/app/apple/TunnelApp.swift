@@ -6,6 +6,8 @@ import SwiftUI
 @main
 struct TunnelApp: App {
     @State private var status = "Off"
+    /// What the user last asked for.
+    @State private var wanted = false
 
     var body: some Scene {
         WindowGroup {
@@ -15,6 +17,10 @@ struct TunnelApp: App {
                 Button("Turn off") { Task { await turnOff() } }
             }
             .padding()
+            .task {
+                // The tunnel may be on from before the app opened.
+                if let connection = await existing()?.connection { await show(connection) }
+            }
             .onReceive(NotificationCenter.default.publisher(for: .NEVPNStatusDidChange)) {
                 if let connection = $0.object as? NEVPNConnection {
                     Task { await show(connection) }
@@ -33,17 +39,22 @@ struct TunnelApp: App {
             status = "Off"
             do {
                 try await connection.fetchLastDisconnectError()
-            } catch {
-                // What the extension gave its completion handler.
+            } catch where connection.status == .disconnected {
+                // Often what the extension gave its completion handler.
                 status = "Off: \(error.localizedDescription)"
+            } catch {
+                // It started again meanwhile.
             }
         }
     }
 
     @MainActor
     private func turnOn() async {
+        wanted = true
         do {
-            try await saved().connection.startVPNTunnel()
+            let manager = try await saved()
+            // The user may have turned it off while the system asked.
+            if wanted { try manager.connection.startVPNTunnel() }
         } catch {
             status = "Failed: \(error.localizedDescription)"
         }
@@ -51,8 +62,13 @@ struct TunnelApp: App {
 
     @MainActor
     private func turnOff() async {
-        let all = try? await NETunnelProviderManager.loadAllFromPreferences()
-        all?.first?.connection.stopVPNTunnel()
+        wanted = false
+        await existing()?.connection.stopVPNTunnel()
+    }
+
+    /// Returns the app's VPN, where it saved one.
+    private func existing() async -> NETunnelProviderManager? {
+        try? await NETunnelProviderManager.loadAllFromPreferences().first
     }
 
     /// Returns the app's VPN, saved in the system's settings.

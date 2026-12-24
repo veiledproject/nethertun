@@ -3,14 +3,18 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 
-/// Makes the tunnel of `provider`, an `NEPacketTunnelProvider`, and returns
-/// whether it is up. Where it is not, the reason is in `error`, of `size` bytes.
-/// Waits for the provider: call it on a thread of your own.
-bool engine_start(void *provider, char *error, size_t size);
+/// Makes the tunnel of `provider`, an `NEPacketTunnelProvider`, and returns its
+/// session. Where that fails, it returns 0, and the reason is in `error`, of
+/// `size` bytes, at least one. Waits for the provider: never call it on a queue
+/// of the system's.
+int64_t engine_start(void *provider, char *error, size_t size);
 
-/// Carries the tunnel's packets until its end. Returns false where it failed.
-bool engine_run(void);
+/// Carries the packets of `session` until its end. Returns false where it
+/// failed.
+bool engine_run(int64_t session);
 
-/// Takes the tunnel down, which ends `engine_run`. Waits as `engine_start`.
-void engine_stop(void);
+/// Takes the tunnel of `session` down, which ends its `engine_run`. Waits as
+/// `engine_start` does.
+void engine_stop(int64_t session);

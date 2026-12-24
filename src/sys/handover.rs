@@ -171,6 +171,11 @@ impl Listener {
         let name = path.file_name().ok_or_else(|| {
             Error::new(ErrorKind::InvalidInput, format!("{shown}: names no file"))
         })?;
+        // A path no socket may have fails before the lock is made beside it.
+        // Linux and Android bind through the folder held, whose path is short.
+        #[cfg(target_vendor = "apple")]
+        sockaddr(&Address::Path(path))
+            .map_err(|e| Error::system(format!("listening at {shown}"), e))?;
         // The folder is held open from its check to the end: what the
         // helper makes, removes, closes and gives away is in the folder it
         // checked, whatever another account puts at the path meanwhile,
@@ -1124,6 +1129,9 @@ fn connect(address: &Address<'_>, end: Instant) -> std::io::Result<UnixStream> {
                     };
                     if got < 0 {
                         return Err(std::io::Error::last_os_error());
+                    }
+                    if usize::try_from(size) != Ok(size_of::<c_int>()) {
+                        return Err(std::io::ErrorKind::InvalidData.into());
                     }
                     if error != 0 {
                         return Err(std::io::Error::from_raw_os_error(error));

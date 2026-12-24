@@ -2,22 +2,31 @@ import NetworkExtension
 
 /// The extension: the system starts it when the VPN is turned on.
 final class Provider: NEPacketTunnelProvider {
+    /// Starts and stops the engine, one after the other. A queue of its own,
+    /// since the engine waits for answers the system delivers on others.
+    private let queue = DispatchQueue(label: "engine")
+    /// The engine's session, which `queue` alone uses.
+    private var session: Int64 = 0
+
     override func startTunnel(
         options: [String: NSObject]?,
         completionHandler: @escaping (Error?) -> Void
     ) {
-        // A thread of its own: the engine waits for answers that the system
-        // delivers on its queues, and then carries packets until the end.
-        Thread.detachNewThread {
+        queue.async {
             var text = [CChar](repeating: 0, count: 512)
             let provider = Unmanaged.passUnretained(self).toOpaque()
-            guard engine_start(provider, &text, text.count) else {
+            let session = engine_start(provider, &text, text.count)
+            guard session != 0 else {
                 completionHandler(Self.failure(String(cString: text)))
                 return
             }
+            self.session = session
             completionHandler(nil)
-            if !engine_run() {
-                self.cancelTunnelWithError(Self.failure("The tunnel failed."))
+            // Carries packets until the end, beside the queue.
+            Thread.detachNewThread {
+                if !engine_run(session) {
+                    self.cancelTunnelWithError(Self.failure("The tunnel failed."))
+                }
             }
         }
     }
@@ -26,8 +35,8 @@ final class Provider: NEPacketTunnelProvider {
         with reason: NEProviderStopReason,
         completionHandler: @escaping () -> Void
     ) {
-        Thread.detachNewThread {
-            engine_stop()
+        queue.async {
+            engine_stop(self.session)
             completionHandler()
         }
     }

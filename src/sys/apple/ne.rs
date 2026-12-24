@@ -878,7 +878,7 @@ pub(crate) fn utun_of(fd: RawFd) -> Option<String> {
 /// Returns the name of a utun that `getsockopt` wrote, `len` bytes of
 /// `name`, where it is one.
 fn utun_name(name: &[u8; 16], len: u32) -> Option<String> {
-    let given = &name[..usize::try_from(len).ok()?.min(name.len())];
+    let given = name.get(..usize::try_from(len).ok()?)?;
     let end = given.iter().position(|b| *b == 0).unwrap_or(given.len());
     let n = std::str::from_utf8(&given[..end]).ok()?;
     let unit = n.strip_prefix("utun")?;
@@ -1156,7 +1156,9 @@ mod tests {
         assert_eq!(utun_name(&of(b"utunx"), 6), None);
         assert_eq!(utun_name(&of(b"feth0"), 6), None);
         assert_eq!(utun_name(&[b'7'; 16], 99), None);
-        assert_eq!(utun_name(&of(b"utun1"), 99).as_deref(), Some("utun1"));
+        assert_eq!(utun_name(&of(b"utun1"), 16).as_deref(), Some("utun1"));
+        // A length past the buffer is no answer.
+        assert_eq!(utun_name(&of(b"utun1"), 17), None);
     }
 
     #[test]

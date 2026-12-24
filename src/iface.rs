@@ -391,6 +391,12 @@ fn mac_of(name: &str) -> [u8; 6] {
 /// The call with the tag is in progress while what this returns lives. It
 /// fails where the program undid the tag.
 pub(crate) fn clean(tag: Option<crate::Tag>) -> Result<crate::undo::Pass> {
+    clean_for(tag, crate::setup::tunnel().is_some())
+}
+
+/// Takes `tag` as [`clean`] does, where `handed` says whether the call is for
+/// a tunnel the system handed the app, whatever the setup holds by now.
+fn clean_for(tag: Option<crate::Tag>, handed: bool) -> Result<crate::undo::Pass> {
     #[cfg(target_os = "linux")]
     here()?;
     let pass = crate::undo::Pass::begin(tag)?;
@@ -401,12 +407,15 @@ pub(crate) fn clean(tag: Option<crate::Tag>) -> Result<crate::undo::Pass> {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let done = &mut cleaned[usize::from(tag.get())];
-    if *done {
+    if *done == Hold::Locked {
         return Ok(pass);
     }
-    let held = hold(tag.get())?;
+    let held = hold(tag.get(), handed)?;
     fault(Step::Clean)
-        .and_then(|()| sys::cleanup(tag.get()))
+        .and_then(|()| match held {
+            Some(_) => sys::cleanup(tag.get()),
+            None => Ok(()),
+        })
         .map_err(|e| {
             Error::system(
                 format!("removing what an earlier run with tag {} left", tag.get()),
@@ -417,13 +426,15 @@ pub(crate) fn clean(tag: Option<crate::Tag>) -> Result<crate::undo::Pass> {
         HELD.lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push(file);
+        *done = Hold::Locked;
+    } else {
+        *done = Hold::Here;
     }
-    *done = true;
     Ok(pass)
 }
 
 /// Returns whether this process took `tag`, as [`clean`] does.
-pub(crate) fn took(tag: crate::Tag) -> bool {
+pub(crate) fn took(tag: crate::Tag) -> Hold {
     CLEANED
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)[usize::from(tag.get())]
@@ -438,8 +449,22 @@ fn here() -> Result<()> {
     sys::netns::here().map_err(|e| Error::system("changing the network", e))
 }
 
-/// The tags whose leftovers this process removed.
-static CLEANED: Mutex<[bool; 256]> = Mutex::new([false; 256]);
+/// How this process took a tag.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Hold {
+    /// Not at all.
+    No,
+    /// Without a lock, for an app's own tunnel, which leaves nothing on the
+    /// system: another process may hold the tag, and what it left is not this
+    /// one's to undo. The first call that changes the system itself takes the
+    /// lock.
+    Here,
+    /// With its lock, once what an earlier run left was removed.
+    Locked,
+}
+
+/// How this process took each tag.
+static CLEANED: Mutex<[Hold; 256]> = Mutex::new([Hold::No; 256]);
 
 /// The lock files of the tags this process holds, open while it lives.
 static HELD: Mutex<Vec<std::fs::File>> = Mutex::new(Vec::new());
@@ -448,8 +473,15 @@ static HELD: Mutex<Vec<std::fs::File>> = Mutex::new(Vec::new());
 /// file, which holds the lock while it is open: a second process with the
 /// tag would otherwise remove what the first one holds, as left by a
 /// killed run. A system that keeps no lock, as an app's own tunnel on a
-/// phone, gives `None`.
-fn hold(tag: u8) -> Result<Option<std::fs::File>> {
+/// phone, gives `None`, and so does macOS for a tunnel `handed` to an app that
+/// may change nothing else.
+fn hold(tag: u8, handed: bool) -> Result<Option<std::fs::File>> {
+    #[cfg(target_os = "macos")]
+    if handed && sys::powerless() {
+        return Ok(None);
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = handed;
     let what = || format!("holding the tag {tag}");
     let Some(file) = sys::tag_lock(tag).map_err(|e| Error::system(what(), e))? else {
         return Ok(None);
@@ -789,13 +821,19 @@ impl Interface {
         // so that what it changed of the system's routes is put back: a
         // route it displaced on macOS, the metrics it raised on Windows, its
         // rules on Linux. The system takes the routes with the interface,
-        // but would leave those. A tunnel's routes are its own.
-        if self.system.is_none() {
+        // but would leave those. Those of a tunnel's description go with its
+        // settings, but one the program added beside them, as macOS allows
+        // with the system's rights, is the system's own.
+        if self.system.is_none() || cfg!(target_os = "macos") {
             let index = self.index();
             // Each with the tag it was added with, which its removal names.
             for (r, tag) in crate::prefer::of_interface(index) {
+                let described = config.routes.contains(&r);
+                if self.system.is_some() && described {
+                    continue;
+                }
                 crate::prefer::forget(index, &r);
-                left.routes.push((r, tag, config.routes.contains(&r)));
+                left.routes.push((r, tag, described));
             }
         }
         // The interface's set of resolvers, the description's or one given
@@ -996,7 +1034,7 @@ impl Interface {
         if system.is_some() {
             preflight(config)?;
         }
-        let _pass = clean(config.tag)?;
+        let _pass = clean_for(config.tag, system.is_some())?;
         let (made_kind, what) = match (kind, emulate) {
             (Kind::Tun, _) => (Kind::Tun, "TUN"),
             (Kind::Tap, false) => (Kind::Tap, "TAP"),
@@ -1156,7 +1194,7 @@ impl Interface {
         let _pass = if config.tag == current.tag {
             None
         } else {
-            Some(clean(config.tag)?)
+            Some(clean_for(config.tag, self.system.is_some())?)
         };
         // A route already removed or taken under another tag is no
         // longer the description's to remove or to put back on failure.
@@ -3328,7 +3366,7 @@ mod tests {
         let cleaned = CLEANED
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)[usize::from(tag.get())];
-        assert!(!cleaned, "the refused call took the tag");
+        assert_eq!(cleaned, Hold::No, "the refused call took the tag");
     }
 
     /// An interface over a packet tunnel whose provider is a stand-in and
