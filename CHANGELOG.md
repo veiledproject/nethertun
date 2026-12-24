@@ -8,7 +8,7 @@ in a way that breaks code raises the minor version (0.1 to 0.2), and a
 patch release (0.1.0 to 0.1.1) breaks nothing. Raising the oldest
 supported Rust is not counted as breaking.
 
-## [Unreleased]
+## [0.1.4] - 2026-12-24
 
 Nethertun works in an app's Network Extension on macOS, inside its sandbox.
 
