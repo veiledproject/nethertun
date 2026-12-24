@@ -41,7 +41,7 @@ const NOTES: &[(&str, &str)] = &[
     ),
     (
         "emutap",
-        "Over a TUN interface, so it cannot join a bridge of the system's. `Tap::create` takes a native TAP interface instead where `CreateNativeTap` is supported, unless told otherwise. Through an emulated one, a route in a table of its own, or scoped, fails with `Unsupported`, since the emulator finds next hops by destination alone.",
+        "Over a TUN interface, so it cannot join a bridge of the system's. `Tap::create` takes a native TAP interface where `CreateNativeTap` is supported, unless told otherwise. Through an emulated one, a scoped route or one in a table of its own fails with `Unsupported`: the emulator finds next hops by destination alone.",
     ),
     ("notap", "An app gets an IP tunnel alone."),
     (
@@ -54,7 +54,7 @@ const NOTES: &[(&str, &str)] = &[
     ),
     (
         "linrelay",
-        "The device's descriptor passes to the engine. Where Nethertun does work in the device, for an emulated TAP interface, or advertisements the interface ignores or takes routes alone from, the helper relays the packets through a pair of sockets instead.",
+        "The device's descriptor passes to the engine. The helper relays the packets through a pair of sockets instead where Nethertun does work in the device: for an emulated TAP interface, and where router advertisements are ignored or give routes alone.",
     ),
     (
         "relay",
@@ -82,15 +82,15 @@ const NOTES: &[(&str, &str)] = &[
     ),
     (
         "winorder",
-        "Windows adds an interface's own metric to its routes'. Where a route of the program's through an interface would not come first, Nethertun raises the metrics of the routes after it just enough, and puts the system's back when it goes.",
+        "Windows adds an interface's own metric to its routes'. Where that would put a preferred route after others, Nethertun raises the metrics of the others just enough, and puts them back when the route goes.",
     ),
     (
         "macwatch",
-        "Nethertun follows the routing socket, and puts the route in place when the system's route goes.",
+        "Nethertun follows the routing socket, and puts the reserve route in place when the system's route goes.",
     ),
     (
         "tunreserve",
-        "A tunnel takes every route of its own over the system's, so Nethertun holds the route out of it while the system has a route to its destination through another interface, and puts it in when the system has none.",
+        "A tunnel's routes all come before the system's. So Nethertun holds a reserve route out of the tunnel while the system reaches its destination through another interface, and puts it in when the system does not.",
     ),
     (
         "linscope",
@@ -98,19 +98,19 @@ const NOTES: &[(&str, &str)] = &[
     ),
     (
         "winscope",
-        "Nethertun gives the route the highest metric, which a socket bound to the interface still takes, and where no other route to the destination is there, adds a copy of the route other sockets take there otherwise. Where that route leaves by the same interface, or none covers the destination, other sockets take the scoped route too.",
+        "Nethertun gives the scoped route the highest metric, which bound sockets still take. Where no other route has its destination, it adds a copy of the route other sockets take there. Where that one leaves by the same interface, or there is none, other sockets take the scoped route too.",
     ),
     (
         "droidscope",
-        "Where the kernel is Linux 5.7 or later, and of IPv4: one of IPv6 fails with `Unsupported`. Bound sockets enter the tunnel with or without this one. Nethertun keeps it from every other socket, and `route::list` leaves it out.",
+        "Where the kernel is Linux 5.7 or later, and for IPv4 alone: a scoped IPv6 route fails with `Unsupported`. Bound sockets enter the tunnel with or without this route, other sockets never take it, and `route::list` leaves it out.",
     ),
     (
         "iosscope",
-        "Bound sockets enter the tunnel by a route of the system's own, with or without this one. Nethertun keeps this one from every other socket, and `route::list` shows the system's in its place.",
+        "In an app's packet tunnel, bound sockets take a route of the system's own, with or without this one, and other sockets never take this one. `route::list` shows the system's in its place.",
     ),
     (
         "macscope",
-        "Through the primary interface, the one of the system's first default route, sockets bound to no interface take the route too, since macOS looks their routes up on that interface.",
+        "Sockets bound to no interface take a scoped route too where it is through the primary interface, the one of the system's first default route: macOS looks their routes up there.",
     ),
     ("policy", "No other system has policy routing."),
     (
@@ -132,11 +132,11 @@ const NOTES: &[(&str, &str)] = &[
     ),
     (
         "resolved",
-        "Where `/etc/resolv.conf` is not a link or systemd-resolved runs: through systemd-resolved where it runs, and otherwise through the file. A link there is a resolver manager's, which Nethertun leaves alone. In the machine's own network namespace alone.",
+        "Where `/etc/resolv.conf` is not a link or systemd-resolved runs, and in the machine's own network namespace alone. Nethertun uses systemd-resolved where it runs and `resolvectl` is there, and otherwise the file. A link there is another resolver manager's, which it leaves alone.",
     ),
     (
         "whereresolved",
-        "Where systemd-resolved runs, in the machine's own network namespace alone.",
+        "Where systemd-resolved runs and `resolvectl` is there, in the machine's own network namespace alone.",
     ),
     (
         "winlocal",
@@ -153,11 +153,11 @@ const NOTES: &[(&str, &str)] = &[
     ),
     (
         "nedns",
-        "Not beside a default route through the tunnel, where the system asks the tunnel's DNS servers for every name.",
+        "Split DNS fails with `Unsupported` beside a default route through the tunnel, since the system then asks the tunnel's DNS servers for every name.",
     ),
     (
         "network",
-        "To the system's network on that interface. A socket bound to the program's own tunnel enters it for any IPv4 destination, whatever routes it has, from Linux 5.7; before that, one no route of the tunnel leads to leaves by the network beneath.",
+        "To the system's network on that interface. A socket bound to the app's own tunnel enters it for any IPv4 destination from Linux 5.7. On an older kernel, a packet that no route of the tunnel covers leaves by the network beneath.",
     ),
     (
         "linbind",
@@ -165,7 +165,7 @@ const NOTES: &[(&str, &str)] = &[
     ),
     (
         "iosbind",
-        "A socket bound to a tunnel enters it for any destination, whatever routes the tunnel has.",
+        "A socket bound to a tunnel enters it for any destination of an IP version the tunnel has an address of, whatever routes the tunnel has.",
     ),
     (
         "protect",
@@ -521,7 +521,7 @@ fn wrapped(lead: &str, text: &str) -> String {
 fn table() -> Result<String, Box<dyn Error>> {
     let mut order: Vec<&str> = Vec::new();
     let mut out = String::from(
-        "| Feature | Flag in `Capability` | Linux | macOS (root) | macOS (app extension) | Windows | Android | iOS |\n\
+        "| Feature | `Capability` | Linux | macOS (root) | macOS (app extension) | Windows | Android | iOS |\n\
          |---------|------|:-----:|:-----:|:-----:|:-------:|:-------:|:---:|\n",
     );
     for (feature, flag, cells) in ROWS {

@@ -10,8 +10,8 @@ that app, for both systems:
 - `App/` starts the packet tunnel with the run's name, asks the extension
   for its records, prints each to its standard output, and ends with the
   run. Where the extension dies, it says so with what the system gives as
-  the reason. At the end it prints the least memory the system had left to
-  the extension, which iOS holds to a small limit. It also sends the
+  the reason. On iOS it prints at the end the least memory the system had left
+  to the extension, which has a small limit there. It also sends the
   datagrams and looks up the names a scenario asks of another app, since
   the extension's own traffic leaves outside its tunnel, and it is the
   engine that takes the tunnel's device from the extension by a handover;
@@ -21,11 +21,14 @@ that app, for both systems:
   to `tests/suite/host.rs`, which runs every scenario, for this app and
   Android's alike, and whose rustdoc gives the records;
 - `Group.swift` finds the folder that the app and the extension share;
-- `Suite.xcodeproj` builds and signs them. Both parts need the entitlements
-  in `Suite.entitlements`, and on macOS those in
-  `Suite-macOS.entitlements`: a packet tunnel provider's, and the app group
-  `group.` and the app's identifier, whose folder the two share. Any
+- `Suite.xcodeproj` builds and signs them, each part with the same entitlements: a
+  packet tunnel provider's, and the app group whose folder the two share. Any
   member of the Apple Developer Program can sign for them.
+
+| | Entitlements | The app group |
+|---|--------------|---------------|
+| iOS | `Suite.entitlements` | `group.` and the app's identifier, registered with the team |
+| macOS | `Suite-macOS.entitlements`, with the sandbox | The team's identifier, then the app's; no registration |
 
 ## On an iPhone or iPad
 
@@ -61,16 +64,16 @@ macOS 13 or later. To run it:
 1. Register the Mac with your team on Apple's developer site, by its
    provisioning UDID, which System Information shows under Hardware.
 2. Add your Apple account to Xcode.
-3. Sign in to the Mac's desktop, and put the app in `/Applications`, or let
-   your launcher do it.
+3. Sign in to the Mac's desktop.
 4. Run the command, and allow the VPN when the app asks.
 
 ```sh
 NETHERTUN_MACOS_LAUNCH=xtask/macos/launch.sh NETHERTUN_IOS_TEAM=<team> cargo xtask macos
 ```
 
-The run changes the Mac's network, so run it in a virtual machine: name a
-launcher of your own that copies the app there and runs `launch.sh` beside
-it. Update the app in place, since macOS forgets the VPN the user allowed
-once it finds the app gone. macOS needs no registration of the app group,
-whose name begins with the team's identifier.
+`launch.sh` puts the signed app in `/Applications`, launches it, and prints its records
+until it ends.
+
+**The run changes the Mac's network, so run it in a virtual machine.** Name a launcher
+of your own that copies the app and `launch.sh` there, runs `launch.sh` with the same
+arguments, and prints what it prints.

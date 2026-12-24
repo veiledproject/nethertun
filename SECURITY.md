@@ -75,10 +75,11 @@ These serve what the program described, and are put back:
 
 - **Folders the rules do not cover.** But on Windows, whose pipes are in no
   folder, `Handover::listen_at` and `Handover::receive_at` refuse a path in a
-  folder its group or others may write. They check the mode of that folder alone, not the folders above it nor
-  an access control list. Put the path where no other account may change a
-  folder at any level.
-- **The system's name service.** On Linux, macOS and Android an account given by
+  folder its group or others may write. On Android an app's own folder may be
+  open to its group. They check the mode of that folder alone, not the folders
+  above it nor an access control list. Put the path where no other account may
+  change a folder at any level.
+- **The system's name service.** On every system but Windows an account given by
   name is looked up through it, and the machine's administrator configures it.
   One given by number is not looked up. Windows looks every account up by its
   name.

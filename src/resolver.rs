@@ -435,10 +435,11 @@ pub fn remove(interface: u32, tag: Option<Tag>) -> Result<()> {
 /// | macOS | The resolver configuration, without that scoped to an interface |
 /// | Windows | Each adapter's servers, and the rules of the Name Resolution Policy Table: Group Policy's where it has the table |
 /// | Android | Each network's servers |
-/// | iOS | The system's servers |
+/// | iOS, tvOS, visionOS | The system's servers |
 ///
 /// - **On Linux with systemd-resolved**, the file's servers are those no link
-///   has, with interface 0, and never systemd-resolved's own addresses.
+///   is asked for every name, and never systemd-resolved's own addresses. Each
+///   has the interface the system's routes lead to it through, or 0.
 /// - **A link can be there twice**: once with the servers it is asked for every
 ///   name, and once for the domains it has beside.
 ///

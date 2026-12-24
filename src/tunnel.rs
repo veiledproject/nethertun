@@ -145,15 +145,15 @@ impl SystemTunnel {
         Ok(SystemTunnel(handed, Arc::new(Held(held))))
     }
 
-    /// Returns the tunnel of an `NEPacketTunnelProvider`, on iOS or in a
-    /// Network Extension on macOS.
+    /// Returns the tunnel of an `NEPacketTunnelProvider`, on iOS, iPadOS, tvOS
+    /// from 17 and visionOS, or in a Network Extension on macOS.
     ///
     /// The crate retains the provider, and releases it once the last copy
     /// of the tunnel and the last interface made from it are gone. The
     /// settings name `127.0.0.1` as the tunnel's remote end, which the
     /// system shows to the user; set another with
-    /// [`SystemTunnel::with_remote`]. Every other system ignores the
-    /// tunnel, and retains nothing.
+    /// [`SystemTunnel::with_remote`]. Android, Linux and Windows ignore the
+    /// tunnel, and retain nothing.
     ///
     /// [`crate::Tun::create`], [`crate::Tun::apply`], [`crate::Tun::close`] and
     /// dropping the interface hand the provider its settings, and wait up to five

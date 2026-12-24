@@ -120,8 +120,8 @@ impl<'a> Setup<'a> {
     }
 
     /// Gives the crate the tunnel the system handed the app: on Android the
-    /// app's `VpnService`, and on iOS, and in a Network Extension on macOS,
-    /// its `NEPacketTunnelProvider`.
+    /// app's `VpnService`, and on Apple's phones, tablets, TVs and headsets, and
+    /// in a Network Extension on macOS, its `NEPacketTunnelProvider`.
     ///
     /// The interfaces the program makes from then on are that tunnel: the crate
     /// builds the system's own settings from each description and takes the
@@ -131,6 +131,9 @@ impl<'a> Setup<'a> {
     ///   a packet tunnel takes routes of an IP version only beside an address of
     ///   that version. A description without one fails with
     ///   [`crate::ErrorKind::InvalidInput`] there.
+    /// - **Give it before any other call.** In an app's Network Extension on
+    ///   macOS, what [`crate::supported`] answers and where a [`crate::Tag`] is
+    ///   kept follow from it.
     /// - **On Android** the crate also reads the system's interfaces and routes,
     ///   and binds sockets, through the app's context, which it takes from the
     ///   service.
@@ -174,7 +177,7 @@ impl<'a> Setup<'a> {
 
     /// Takes away the tunnel an earlier [`setup`] gave: the interfaces the
     /// program makes from then on are the system's own, as on a desktop,
-    /// and on Android and iOS, where an app makes no other, fail with
+    /// and on Android, iOS, tvOS and visionOS, where an app makes no other, fail with
     /// [`crate::ErrorKind::PermissionDenied`]. Interfaces already made keep
     /// their tunnel.
     ///
@@ -197,9 +200,9 @@ impl<'a> Setup<'a> {
     }
 
     /// Gives the crate `folder`, where [`crate::Handover::listen`] and
-    /// [`crate::Handover::receive`] meet by name on iOS, and in an app's
-    /// sandbox on macOS: the folder of an app group, which an app and its
-    /// extension alone share.
+    /// [`crate::Handover::receive`] meet by name on iOS, tvOS and visionOS, and
+    /// in an app's sandbox on macOS: the folder of an app group, which an app and
+    /// its extension alone share.
     ///
     /// Every other program ignores it, and meets where [`crate::Handover`] says.
     ///

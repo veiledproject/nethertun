@@ -35,6 +35,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
+It waits for one packet and sends it back. Making an interface takes an
+administrator's rights, or an app on a phone: see [Platforms](#platforms).
+
 ## What it does
 
 **Describe the interface**
@@ -124,18 +127,21 @@ scenarios on every system to hold them to the same effect.
 
 The core comes first and works on every system. Special cases come last.
 
-✅ works, and ❌ fails with the error kind `Unsupported`, with two exceptions:
-a valid name is ignored where the system names interfaces itself, and
-`resolver::list` leaves out the servers of some domains where it cannot read
-them. A number points to a note below the table. The flag is a variant of
-`Capability`, which a program can ask for at run time, as in
-`supported(Capability::SetResolvers)`.
+✅ works, and ❌ fails with the error kind `Unsupported`. A number points to a note
+below the table. A program can ask the same at run time with the `Capability` of
+the row, as in `supported(Capability::SetResolvers)`.
 
-macOS has two columns, since what a program can do there depends on how it runs:
-as root, or as the Network Extension of an app, in its sandbox. It is one build
-with one API, and `supported` answers for the way the program runs.
+- **macOS (root)** is a program that runs as root, outside an app's sandbox.
+- **macOS (app extension)** is the Network Extension of an app, in its sandbox. It
+  is the same build with the same API, and `supported` answers for the way the
+  program runs. A root program with a packet tunnel is [between the
+  two](REFERENCE.md#three-ways-to-run-on-macos).
+- **iOS** stands for iPadOS, tvOS and visionOS too.
+- **Two calls succeed at a ❌.** A valid name is ignored where the system names
+  interfaces itself, and `resolver::list` leaves out the DNS servers of some
+  domains where the system does not tell them.
 
-| Feature | Flag in `Capability` | Linux | macOS (root) | macOS (app extension) | Windows | Android | iOS |
+| Feature | `Capability` | Linux | macOS (root) | macOS (app extension) | Windows | Android | iOS |
 |---------|------|:-----:|:-----:|:-----:|:-------:|:-------:|:---:|
 | **The core, on every system** | | | | | | | |
 | Create a TUN interface, which carries IP packets | `CreateTun` | ✅ | ✅ | ✅¹ | ✅ | ✅¹ | ✅¹ |
@@ -189,65 +195,64 @@ with one API, and `supported` answers for the way the program runs.
 1. Through the tunnel the system makes for a VPN app: `VpnService` on
    Android, a packet tunnel provider on Apple's systems.
 2. Over a TUN interface, so it cannot join a bridge of the system's.
-   `Tap::create` takes a native TAP interface instead where
-   `CreateNativeTap` is supported, unless told otherwise. Through an
-   emulated one, a route in a table of its own, or scoped, fails with
-   `Unsupported`, since the emulator finds next hops by destination
-   alone.
-3. Where `/etc/resolv.conf` is not a link or systemd-resolved runs:
-   through systemd-resolved where it runs, and otherwise through the
-   file. A link there is a resolver manager's, which Nethertun leaves
-   alone. In the machine's own network namespace alone.
+   `Tap::create` takes a native TAP interface where `CreateNativeTap` is
+   supported, unless told otherwise. Through an emulated one, a scoped
+   route or one in a table of its own fails with `Unsupported`: the
+   emulator finds next hops by destination alone.
+3. Where `/etc/resolv.conf` is not a link or systemd-resolved runs, and
+   in the machine's own network namespace alone. Nethertun uses
+   systemd-resolved where it runs and `resolvectl` is there, and
+   otherwise the file. A link there is another resolver manager's, which
+   it leaves alone.
 4. By binding it to the interface of the system's first default route
    that leaves by another interface.
 5. The socket enters the interface for any IPv4 destination, whatever
    routes it has. It takes Linux 5.1, and before 5.7 another right: see
    [Rights on Linux](REFERENCE.md#rights-on-linux).
-6. A socket bound to a tunnel enters it for any destination, whatever
-   routes the tunnel has.
+6. A socket bound to a tunnel enters it for any destination of an IP
+   version the tunnel has an address of, whatever routes the tunnel has.
 7. To the system's network on that interface. A socket bound to the
-   program's own tunnel enters it for any IPv4 destination, whatever
-   routes it has, from Linux 5.7; before that, one no route of the
-   tunnel leads to leaves by the network beneath.
+   app's own tunnel enters it for any IPv4 destination from Linux 5.7.
+   On an older kernel, a packet that no route of the tunnel covers
+   leaves by the network beneath.
 8. Nethertun puts the route in place of the system's route to the same
    destination while it lives, and puts the system's back.
-9. Windows adds an interface's own metric to its routes'. Where a route
-   of the program's through an interface would not come first, Nethertun
-   raises the metrics of the routes after it just enough, and puts the
-   system's back when it goes.
-10. Nethertun follows the routing socket, and puts the route in place
-    when the system's route goes.
-11. A tunnel takes every route of its own over the system's, so
-    Nethertun holds the route out of it while the system has a route to
-    its destination through another interface, and puts it in when the
-    system has none.
+9. Windows adds an interface's own metric to its routes'. Where that
+   would put a preferred route after others, Nethertun raises the
+   metrics of the others just enough, and puts them back when the route
+   goes.
+10. Nethertun follows the routing socket, and puts the reserve route in
+    place when the system's route goes.
+11. A tunnel's routes all come before the system's. So Nethertun holds a
+    reserve route out of the tunnel while the system reaches its
+    destination through another interface, and puts it in when the
+    system does not.
 12. Through a routing table and rule of Nethertun's own for the
     interface, whose index is at most 65535.
-13. Through the primary interface, the one of the system's first default
-    route, sockets bound to no interface take the route too, since macOS
-    looks their routes up on that interface.
-14. Bound sockets enter the tunnel by a route of the system's own, with
-    or without this one. Nethertun keeps this one from every other
-    socket, and `route::list` shows the system's in its place.
-15. Nethertun gives the route the highest metric, which a socket bound
-    to the interface still takes, and where no other route to the
-    destination is there, adds a copy of the route other sockets take
-    there otherwise. Where that route leaves by the same interface, or
-    none covers the destination, other sockets take the scoped route
-    too.
-16. Where the kernel is Linux 5.7 or later, and of IPv4: one of IPv6
-    fails with `Unsupported`. Bound sockets enter the tunnel with or
-    without this one. Nethertun keeps it from every other socket, and
+13. Sockets bound to no interface take a scoped route too where it is
+    through the primary interface, the one of the system's first default
+    route: macOS looks their routes up there.
+14. In an app's packet tunnel, bound sockets take a route of the
+    system's own, with or without this one, and other sockets never take
+    this one. `route::list` shows the system's in its place.
+15. Nethertun gives the scoped route the highest metric, which bound
+    sockets still take. Where no other route has its destination, it
+    adds a copy of the route other sockets take there. Where that one
+    leaves by the same interface, or there is none, other sockets take
+    the scoped route too.
+16. Where the kernel is Linux 5.7 or later, and for IPv4 alone: a scoped
+    IPv6 route fails with `Unsupported`. Bound sockets enter the tunnel
+    with or without this route, other sockets never take it, and
     `route::list` leaves it out.
 17. Nethertun sends a packet that may be fragmented in fragments no
     longer than the MTU, and tells the sender of one that may not, as
     Linux does itself.
 18. A running TAP adapter takes a new MAC by restarting beneath the
     program's device.
-19. The device's descriptor passes to the engine. Where Nethertun does
-    work in the device, for an emulated TAP interface, or advertisements
-    the interface ignores or takes routes alone from, the helper relays
-    the packets through a pair of sockets instead.
+19. The device's descriptor passes to the engine. The helper relays the
+    packets through a pair of sockets instead where Nethertun does work
+    in the device: for an emulated TAP interface, and where router
+    advertisements are ignored or give routes alone.
 20. The helper relays the packets through a pair of sockets, behind the
     same calls.
 21. Between an app and its extension, in the folder of their app group
@@ -272,10 +277,11 @@ with one API, and `supported` answers for the way the program runs.
     Wintun.
 29. The system names the interface itself. Asking for a name is no
     error: the interface tells the one it got.
-30. Where systemd-resolved runs, in the machine's own network namespace
-    alone.
-31. Not beside a default route through the tunnel, where the system asks
-    the tunnel's DNS servers for every name.
+30. Where systemd-resolved runs and `resolvectl` is there, in the
+    machine's own network namespace alone.
+31. Split DNS fails with `Unsupported` beside a default route through
+    the tunnel, since the system then asks the tunnel's DNS servers for
+    every name.
 32. The system gives every name to a network's DNS servers, whatever its
     domain.
 33. IPv6 for one interface from Linux 6.17, which forces it; before
@@ -342,10 +348,9 @@ Rust, Swift and Java to start one for Android, iOS and Apple's other systems.
 - **Windows.** Ship `wintun.dll` beside the program, or carry it in the
   binary and give it to `nethertun::setup`. A native TAP interface needs
   OpenVPN's driver instead, which `install_tap_driver` installs.
-- **iPadOS, tvOS and visionOS** support what
-  [Features by platform](#features-by-platform) lists under iOS.
-- **Android, iOS and Network Extensions.** The app gives `nethertun::setup` the tunnel the
-  system handed it, once at its start. The rest of the code is the same.
+- **Android, iOS and Network Extensions.** The app gives `nethertun::setup` the
+  tunnel the system handed it, once at its start. The rest of the code is the
+  same. [A tunnel app to start from](examples/app/README.md) has the parts.
 - **Linux services.** A service that does not run as root also needs a
   folder of its own, `/run/nethertun`: see
   [Rights on Linux](REFERENCE.md#rights-on-linux).

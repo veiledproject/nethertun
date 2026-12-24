@@ -15,23 +15,43 @@ Nethertun works in an app's Network Extension on macOS, inside its sandbox.
 ### Added
 
 - A tunnel app to start from, in `examples/app`: the engine, and the app around
-  it for Android and Apple's systems.
+  it for Android and Apple platforms.
 - tvOS, from 17, and visionOS, in an app's packet tunnel, with the same
   capabilities as iOS.
 - Scoped routes in a Network Extension's packet tunnel on macOS, so
   `ScopeRoutes` holds there too.
 - Handing the tunnel from a Network Extension on macOS to its app by name, in
   the folder that `Setup::with_handover_folder` gives.
+- Two columns for macOS in the README's table: for a program that runs as root,
+  and for an app's extension.
+
+### Changed
+
+- Where a scoped route and a wider one both lead to a destination, packets hold to
+  the smaller of their MTUs on every system but Linux.
 
 ### Fixed
 
-- In an app's Network Extension on macOS, `supported` answers `false` for what
-  the sandbox forbids: `ChangeRoutes`, `ChangeAddresses`, `ChangeResolvers`,
-  `ChangeDomainResolvers` and `ChangeForwarding`. The calls fail with
-  `Unsupported`, where they failed with other errors.
-- A tag works in an app's Network Extension on macOS, `Tag::clean_up` and
-  `Tag::undo` included. Every call with one failed there with
+**In an app's Network Extension on macOS**
+
+- What the sandbox forbids fails with `Unsupported`, where it failed with other
+  errors, and `supported` answers `false` for it: `ChangeRoutes`, `ChangeAddresses`,
+  `ChangeResolvers`, `ChangeDomainResolvers` and `ChangeForwarding`.
+- Calls with a tag work, `Tag::clean_up` included. They failed with
   `PermissionDenied`.
+
+**In an Apple packet tunnel**
+
+- A route the program added through the interface with `route::add` goes when the
+  interface closes.
+- A provider that did not clear its settings holds no other interface until it has.
+
+**On every platform**
+
+- A route refused for its MTU no longer takes its tag.
+- `Tag::undo` cleans up after earlier runs only where the process holds the tag's
+  lock.
+- A socket path past the system's limit is refused before anything is made for it.
 
 ## [0.1.3] - 2026-12-23
 

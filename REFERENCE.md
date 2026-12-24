@@ -21,7 +21,7 @@ how to use it, with code.
 - [Linux](#linux)
 - [macOS](#macos)
 - [Windows](#windows)
-- [Android and iOS](#android-and-ios)
+- [VPN apps on Android and Apple platforms](#vpn-apps-on-android-and-apple-platforms)
 - [Limitations](#limitations)
 
 ## Descriptions and changes
@@ -31,15 +31,17 @@ the interface from it, and `apply` changes a running interface to a new
 one, doing only what differs.
 
 - **Read back.** After every change, Nethertun reads what the system holds, and
-  fails with `Mismatch` where it differs from what was set.
+  fails with `Mismatch` where it differs from what was set. In an Apple packet
+  tunnel it takes the provider's word for a route the system does not show.
 - **Undone.** A description that fails part way is undone. Where the undoing
   itself falls short, the error says so, and part of the change may remain.
   What another program had removed already is not given back. A call that makes
   one change, such as `route::replace`, says itself what stays after an error.
 - **A changed route goes first.** `apply` removes it before it adds the new
   form, so for a moment the interface has no route there.
-- **A wrong argument** fails with `InvalidInput` on every system, before
-  anything is asked of the system.
+- **A wrong argument** fails with `InvalidInput` on every system, before anything
+  changes. A gateway outside the interface's networks fails with `Refused`, unless
+  its route is on-link or another route leads to it.
 - **One prefix length for an address.** To change it, remove the old prefix
   first.
 
@@ -66,12 +68,15 @@ description the interface holds, `tun.apply(&tun.config())`, it does that alone.
 | Name of an interface | 15 bytes: ASCII letters, digits, `_` and `-`, with no `-` first |
 | MTU | 576 to 65,535, and at least 1,280 with IPv6 |
 | Addresses and routes | 1,024 of each in a description |
-| DNS servers | 16 different ones in a set |
-| Domains | 64 in a set, of up to 253 bytes each |
+| DNS servers | 16 different ones in a set, named at most 1,024 times |
+| Domains | 64 in a set, of up to 253 bytes each and 63 between two dots |
 | Name of a handover | 64 bytes |
 
 A description past a limit is refused whole, even after a later removal: build a
 new one.
+
+One process holds at most 4,096 routes with an order of their own, 1,024 sets of
+DNS servers and 4,096 async tasks that wait.
 
 ### Closing
 
@@ -85,15 +90,15 @@ interface no longer.
 - **How long it takes.** Once the device is closed, the interface has 3 s to go
   from the system. Then `close` fails with `TimedOut`, and another call waits
   again.
-- **Readers.** A read in progress fails with `Stopped`. A wait in progress says
-  that the device is ready, and the read after it fails.
+- **Readers.** A read in progress fails with `Stopped`. A wait in progress fails
+  with it too, or says that the device is ready, and the read after it fails.
 - **On Linux**, a process that gave up `CAP_NET_ADMIN` cannot remove the
   interface. It goes when the last holder of the device lets go, so `close`
   times out while another process holds the descriptor.
 - **A device handed on.** An engine in another process loses the interface
   too, and its reads fail.
-- **An app's tunnel** on iOS, or in a Network Extension on macOS, stays the
-  provider's, with its settings cleared. The provider has 5 s to answer.
+- **An Apple packet tunnel** stays the provider's, with its settings cleared. The
+  provider has 5 s to answer. Until it has cleared them, it holds no other interface.
 
 ### Routes added beside the description
 
@@ -133,10 +138,14 @@ routes, addresses, DNS servers, routing rules and forwarding.
 Routes carry the program's `Tag`, and the next run with the same tag
 removes what a run that was killed left behind.
 
-- **One process.** On the desktop systems, which keep a record of it, one
-  running process at a time holds a tag. A second process with it fails with
-  `Refused` rather than remove the first one's routes. The tag is free again
-  when the process ends, however it ends.
+**In an app's tunnel** none of this is needed: what the app set goes with it. On
+Android, iOS, tvOS and visionOS, and in an app's extension on macOS, a tag has no
+record and keeps no other process out. `Tag::undo` works as everywhere.
+
+- **One process.** On Linux, macOS and Windows, one running process at a time
+  holds a tag. A second process with it fails with `Refused` rather than remove
+  the first one's routes. The tag is free again when the process ends, however
+  it ends.
 - **When it is taken.** A process takes the tag at its first tagged call,
   removals included, once the call's arguments pass their checks and the
   system supports what it asks.
@@ -286,7 +295,8 @@ change of that interface then fails with `Mismatch`.
 A route's MTU holds on every system: a packet that may be fragmented is
 sent in fragments no longer than it, and the sender of one that may not
 is told it. Linux does this itself. Elsewhere Nethertun does it on the
-interfaces it made.
+interfaces it made. It cannot tell there which socket sent a packet: where a scoped
+route and a wider one both lead to a destination, it holds to the smaller MTU.
 
 ### Scoped routes
 
@@ -300,7 +310,7 @@ the sockets that use it, and does not limit where they can go: see
   sockets' route.
 - **macOS**: through the primary interface, sockets bound to no interface
   take the route too.
-- **iOS, and a packet tunnel on macOS**: bound sockets take the route the system
+- **An Apple packet tunnel**: bound sockets take the route the system
   keeps for them, with or without this one.
 - **Android**: for IPv4 alone, from Linux 5.7.
 
@@ -361,12 +371,12 @@ some domains alone. Nethertun takes them back when the interface drops.
 A server must name a host. An unspecified or multicast address or the
 IPv4 limited broadcast fails with `InvalidInput`.
 
-| System | Where Nethertun sets them |
-|--------|---------------------------|
-| Linux | systemd-resolved, or `/etc/resolv.conf` where it does not run and the file is no link |
-| macOS | An entry of its own in the configuration store |
+| Platform | Where Nethertun sets them |
+|----------|---------------------------|
+| Linux | systemd-resolved, through `/usr/bin/resolvectl`, or `/etc/resolv.conf` where either is missing and the file is no link |
+| macOS | An entry of its own in the configuration store, or the settings of a packet tunnel |
 | Windows | The Name Resolution Policy Table |
-| Android, iOS | The tunnel's own settings |
+| Android, iOS, tvOS, visionOS | The tunnel's own settings |
 
 On macOS and Windows a process without a tag has entries of its own.
 
@@ -413,8 +423,8 @@ reads those for some domains alone on Linux, macOS and Windows.
 
 It also fails for a source past these bounds:
 
-| System | Bound |
-|--------|-------|
+| Platform | Bound |
+|----------|-------|
 | Linux | A file of 64 KiB, 256 servers in it, and 4,096 lines from systemd-resolved |
 | macOS | 4,096 lines |
 | Windows | 4,096 rules, each of 1,024 names and 1,024 servers |
@@ -430,9 +440,9 @@ name. `Config::without_local_names` keeps that off the interface.
 - **Without it**, the interface follows the system's own settings. A change
   to a description without it puts those back, but for one another program
   changed since.
-- **Where.** On Linux where systemd-resolved runs, in the machine's own
-  network namespace. Elsewhere it fails with `Unsupported`: ask
-  `supported(Capability::DisableLocalNames)`.
+- **Where.** On Linux where systemd-resolved runs and `resolvectl` is there, in
+  the machine's own network namespace. Elsewhere it fails with `Unsupported`:
+  ask `supported(Capability::DisableLocalNames)`.
 - **Other programs** that answer for the machine, such as Avahi, have
   settings of their own.
 
@@ -515,14 +525,20 @@ gateway takes everything else. On Android it binds to the network on that
 interface.
 
 Where no route of the interface leads to a packet's destination, the
-packet leaves by no other: it enters the interface, as in a tunnel on
-iOS, or sending it fails, as the documentation of `system::bind` lists
-for each system. An Android device with a kernel before Linux 5.7 is the
-exception.
+packet leaves by no other. An Android device with a kernel before Linux 5.7
+is the exception.
 
-`Tun::protect` keeps a socket out of the interface: through the system on
-Android and iOS, and on a desktop by binding it to the interface of the
-system's first default route that leaves by another.
+- **It enters the interface** in an Apple packet tunnel, and for IPv4 on Linux and
+  in an app's tunnel on Android.
+- **Sending it fails** elsewhere, as `system::bind` lists.
+
+`Tun::protect` keeps a socket out of the interface:
+
+- **On Android**, through the `VpnService`.
+- **In an Apple packet tunnel** there is nothing to do: the provider's own
+  connections leave outside it.
+- **Elsewhere**, by binding it to the interface of the system's first default route
+  that leaves by another.
 
 Any socket that gives its descriptor or handle will do, such as one a
 networking library hands a program.
@@ -534,20 +550,18 @@ system has it. `system::set_forwarding` sets it for the system, reads the
 result back and fails with `Mismatch` where it differs. With a tag, a
 later run puts back what a killed run changed.
 
-- Where one IP version fails, the other is put back on every system.
-- On Windows the system's forwarding changes on every interface or on
-  none.
-- On Linux, asking for forwarding of an IP version the system lacks fails
-  with `Unsupported` before anything changes.
-- On Linux an interface's own IPv6 forwarding is its `force_forwarding`,
-  from Linux 6.17. Nethertun never writes the interface's IPv6
-  `forwarding`, which forwards nothing by itself, and at whose every
-  write the kernel drops the default routes that every interface learned
+- **Both IP versions.** Where one fails, the other is put back.
+- **On Windows** the system's forwarding changes on every interface or on none.
+- **On Linux**, asking for an IP version the system lacks fails with `Unsupported`
+  before anything changes.
+- **IPv6 for one interface on Linux** is its `force_forwarding`, from Linux 6.17.
+  Nethertun never writes the interface's IPv6 `forwarding`: alone it forwards
+  nothing, and each write drops the default routes that every interface learned
   from router advertisements.
-- A change of the system's forwarding puts back every setting it also
-  changes, each interface's included. It is refused before it is made
-  where an interface's name could not be recorded. Turning it back leaves
-  such an interface out, and it takes the system's setting.
+- **What else changes** with the system's forwarding, each interface's setting
+  included, is put back with it. A name of an interface that cannot be recorded has
+  the change refused before it is made. An interface that gets such a name later
+  is left out when forwarding is put back, and takes the system's setting.
 
 ## Router advertisements
 
@@ -588,13 +602,13 @@ rights of its own.
 The two find each other by a name, and Nethertun picks where each system
 listens for it:
 
-| System | Place |
-|--------|-------|
+| Platform | Place |
+|----------|-------|
 | Linux | A socket in `/run/nethertun-handover`, which only root may write |
-| macOS | A socket in `/var/db/nethertun-handover`, which only root may write. In an app's sandbox, one in the folder of the app group that the program names |
+| macOS outside an app's sandbox | A socket in `/var/db/nethertun-handover`, which only root may write |
+| Every other Apple platform, and an app's sandbox on macOS | A socket in the folder of the app group that `Setup::with_handover_folder` names |
 | Android | An abstract socket, which no file holds |
 | Windows | The named pipe `\\.\pipe\nethertun-` and the name |
-| iOS | A socket in the folder of the app group that the program names |
 
 On Linux and macOS both sides refuse such a folder where another account
 made it or may write it. On Windows the pipe belongs to the
@@ -620,14 +634,13 @@ folder of its own:
 
 ### Whom the engine trusts
 
-- By name on Linux and macOS, a helper running as root.
-- By name on Android, a process of its own app's user or of the system's
-  account.
-- By name on iOS, and in an app's sandbox on macOS, one that reaches the group's
-  folder and runs as the app's user or root.
-- By name on Windows, one running as an elevated administrator or as the
-  system.
-- By path, one running as root or owning the socket's folder.
+| How they meet | The helper runs as |
+|---------------|--------------------|
+| By name on Linux, or on macOS outside an app's sandbox | root |
+| By name in the folder of an app group | the app's user, or root |
+| By name on Android | the app's user, or the system's account |
+| By name on Windows | an elevated administrator, or the system |
+| By path | root, or the owner of the socket's folder |
 
 One helper at a time listens at a name or path, and a second fails with
 `NameInUse`. One `send` of a handover runs at a time, and a second fails
@@ -696,13 +709,12 @@ addresses, and carries IPv4 and IPv6.
 `TapMode` chooses. By default a TAP interface is native where the system
 has one and emulated elsewhere, and `Tap::mode` says which it got.
 
-**A native one on Linux** answers ARP for its own addresses alone, and asks
-from them alone. By default Linux answers on any interface for the addresses
-of all, which would tell the TAP interface's network of the machine's other
-addresses. Nethertun sets `arp_ignore` to 1 and `arp_announce` to 2 for the
-interface. Where the system refuses that, as with the read-only `/proc/sys` of an
-ordinary container, the interface is made all the same, and keeps the kernel's
-settings. `Tap::answers_only_for_itself` tells a program which of the two it is.
+**A native one on Linux** can tell other machines on its network of the addresses
+this machine has elsewhere, since Linux answers ARP on any interface for all of
+them. Nethertun sets `arp_ignore` to 1 and `arp_announce` to 2, so that the
+interface answers and asks for its own addresses alone. An ordinary container, whose
+`/proc/sys` is read-only, refuses that. The interface is made all the same, and
+`Tap::answers_only_for_itself` is false.
 
 The emulator finds a packet's next hop by its destination alone, so a
 route in a table of its own, or scoped, fails with `Unsupported` through
@@ -902,21 +914,29 @@ and a setting of forwarding for an IP version the interface lacks fails.
 `RouterAdvertisements::System` gives back the router discovery the
 interface had before Nethertun turned it off.
 
-## Android and iOS
+## VPN apps on Android and Apple platforms
 
-An app makes no interface itself: the system makes a tunnel for an app
-that is a VPN. The app gives `nethertun::setup` what the system gave it,
-once at its start: `SystemTunnel::android` with the app's `VpnService`,
-or `SystemTunnel::apple` with its `NEPacketTunnelProvider`, which a
-Network Extension on macOS uses too.
+The system makes the tunnel, for an app that is a VPN. The app gives
+`nethertun::setup` what the system gave it, once at its start and before any other
+call.
 
-Nethertun then builds the system's own settings from the description, through
-JNI on Android and the Objective-C runtime on Apple's systems, and reads and
-writes the tunnel's device.
+| Platform | What the app gives |
+|----------|--------------------|
+| Android | Its `VpnService`, with `SystemTunnel::android` |
+| iOS, iPadOS, tvOS from 17, visionOS, and a Network Extension on macOS | Its `NEPacketTunnelProvider`, with `SystemTunnel::apple` |
+| watchOS | Nothing: it lets no app make a tunnel, and Nethertun does not serve it |
 
-The rest is the same as on any system. Each address routes its own network into
-the tunnel, and `Tun::create` returns once the system routes the app's traffic
-into it.
+What this document says of iOS holds on iPadOS, tvOS and visionOS too. The oldest
+supported Rust has no standard library for tvOS and visionOS, so build for those two
+with a newer one.
+
+The rest is the same as on any system. Each address routes its own network into the
+tunnel. `Tun::create` returns once:
+
+- **on Android**, the system's network of the app is the new tunnel;
+- **on Apple platforms**, the provider has taken the settings, and the tunnel's
+  device has the addresses and the MTU. A scoped route is waited for as well, up to
+  5 s each, and fails with `Mismatch` where the system has none for it.
 
 ### What a tunnel holds
 
@@ -928,54 +948,52 @@ into it.
   no table, and every one over the system's. Nethertun holds a route in
   reserve out of it while the system has a route to its destination, and
   puts it in when the system has none.
-- **One route to a destination.** A tunnel holds one, so a description
-  that names a route in reserve beside another route to its destination
-  fails with `Unsupported`.
-- **Its end.** On Apple's systems the tunnel stays the provider's when the
-  interface drops, with the settings Nethertun gave it cleared. On Android it
-  goes.
+- **One route to a destination.** A description that names a route in reserve
+  beside another to its destination, or to the network of an address, fails with
+  `Unsupported`. Scoped routes do not count: they stay out of the settings.
+- **Its end.** On Apple platforms the tunnel stays the provider's when the
+  interface drops, with the settings Nethertun gave it cleared. On Android it goes.
 - **Route settings.** The routes' gateways, preferences and MTUs are
   kept as described, and Nethertun holds the tunnel's packets to the
   MTUs.
 
-### iOS and Network Extensions
+### Apple platforms
 
-What this document says of iOS holds on iPadOS, tvOS from 17 and visionOS too.
-watchOS lets no app make a tunnel, and Nethertun does not serve it. The oldest
-supported Rust has no standard library for tvOS and visionOS, so build for
-those two with a newer one.
-
-- **One interface.** A packet tunnel provider holds one at a time.
+- **One interface.** A packet tunnel provider holds one at a time, and another fails
+  with `NameInUse`. `Tun::create` fails too where the process has no tunnel device
+  of the system's, or more than one.
 - **Waiting.** `Tun::create` and `apply` give the provider up to 5 s to take the
   settings, and the system up to 5 s more to show them. `close` and dropping the
   interface give it 5 s to clear them.
 - **Threads.** The provider's answer may come on any dispatch queue. Make these
   calls on a thread of the program's own, never on a queue where that answer
   would wait for them.
-- **Linking.** An iOS app that links the Rust code as a static library needs the
-  linker flag `-lresolv`.
+- **DNS servers for some domains alone** fail with `Unsupported` beside a default
+  route, one in reserve and one of an address's network included.
+- **The remote end** the system shows for the tunnel is `127.0.0.1`, unless
+  `SystemTunnel::with_remote` names another.
+- **Linking.** An app that links the Rust code as a static library needs the linker
+  flag `-lresolv`.
 - **The folder of a handover**, `Setup::with_handover_folder`, has a path of at
   most 86 bytes.
 
-An app's Network Extension on macOS runs in a sandbox as the app's user, and
-answers as one on iOS does for what lies outside its own tunnel:
+### Three ways to run on macOS
 
-- **What it cannot change.** The routes, addresses and DNS servers of other
-  interfaces, and the system's forwarding. `supported` answers `false` for each,
-  and the calls fail with `Unsupported`.
-- **What it can still read.** All of those, and the DNS servers for some domains
-  alone.
-- **Tags.** No other process shares its tunnel, whose settings go with the
-  provider. So the tag holds nothing on the disk, and cleaning up after a crash
-  finds nothing to take back.
-- **Handing on by name** needs `Setup::with_handover_folder`, in the extension and
-  in the app. An app of the same group without a sandbox uses a path in that folder instead, with
-  `Handover::listen_at` and `Handover::receive_at`.
+| | root | root, with a packet tunnel | An app's extension |
+|---|------|----------------------------|--------------------|
+| Column in the [README's table](README.md#features-by-platform) | macOS (root) | macOS (root), without `CreateNativeTap` | macOS (app extension) |
+| The interface, with its routes, DNS servers and sockets | As this document says of macOS | As a packet tunnel | As a packet tunnel |
+| Changes to other interfaces and forwarding | Yes | Yes | No: `Unsupported` |
+| Records of tags on the disk | Yes | Yes | None needed |
 
-A program that gives a packet tunnel and runs as root outside a sandbox can
-change the whole system, as any other program of root's. Its TAP interface is
-emulated, since the tunnel carries IP alone. In the README's table, the column
-"macOS (root)" is right for it but for `CreateNativeTap`, which it lacks.
+- **What decides.** A program with a packet tunnel counts as an app's extension where
+  it does not run as root, or the sandbox keeps it out of `/var/db`.
+- **What an extension still reads.** The routes, addresses and DNS servers of every
+  interface, those for some domains included, and the forwarding.
+- **Handing on by name** goes by the sandbox alone. A process in one needs
+  `Setup::with_handover_folder`, the extension and the app alike. An app of the same
+  group without a sandbox uses a path in that folder, with `Handover::listen_at` and
+  `Handover::receive_at`.
 
 ### Android
 
@@ -1023,7 +1041,7 @@ conditions above:
 - **Small MTUs.** Linux removes IPv6 addresses and routes when the MTU
   drops below 1280. While the interface holds any, `apply` refuses such
   a change.
-- **Reserve routes in an app's tunnel.** A route cannot wait in reserve
+- **Reserve routes in an app's tunnel.** An unscoped route cannot wait in reserve
   to the network of an address of the tunnel, unless
   `Config::with_network_preference` gives the networks that preference.
 - **Two Android tunnels.** One that asks for resolvers while another
@@ -1032,8 +1050,8 @@ conditions above:
   device's descriptor was handed to another process reaches that process
   only through the system: routes from advertisements taken from then on
   do not, as the engine writes to the device itself.
-- **Leftovers.** On a Linux kernel that keeps no protocol mark on an
-  address, an address that a run killed between adding it and recording
-  it left stays, since nothing tells it from another's. An untagged IPv6
-  route that an earlier process added above the first metric of its
-  preference stays too.
+- **Leftover addresses on Linux.** On a kernel that keeps no protocol mark on an
+  address, one stays where the run was killed between adding it and recording it:
+  nothing tells it from another program's.
+- **Leftover IPv6 routes on Linux.** One without a tag, which an earlier process
+  added above the first metric of its preference, stays.

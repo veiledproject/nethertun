@@ -42,8 +42,9 @@ cargo xtask ci        # what every change must pass
 
 Run what your machine can: `ci` everywhere, `linux` and `mingw` with
 Docker, and `android` with a device or an emulator. A pull request runs the
-rest on GitHub's runners, but for a run on an iPhone, by
-`.github/workflows/pipeline.yml`.
+rest on GitHub's runners, by `.github/workflows/pipeline.yml`. Two runs need a
+signed app and stay with you: `cargo xtask ios` on an iPhone, and `cargo xtask macos`
+in a Network Extension. GitHub builds both apps unsigned.
 
 A change to any system is ready when the suite passes on every one.
 
@@ -51,13 +52,14 @@ A change to any system is ready when the suite passes on every one.
 
 | Command | What it does | Needs |
 |---------|--------------|-------|
-| `cargo xtask ci` | Formatting and the tests on this system, and clippy, the documentation and the oldest Rust for every target | The targets |
+| `cargo xtask ci` | Formatting and the tests on this system, and clippy and the documentation for every target, and the oldest Rust where it has the target | The targets |
 | `cargo xtask ci --host` | The same for this system alone | The oldest Rust |
 | `cargo xtask targets` | Installs the oldest Rust and the targets | `rustup` |
 | `cargo xtask linux` | Clippy, every test and every example on Linux, in containers | Docker |
 | `cargo xtask mingw` | Builds and links the Windows tests with MinGW-w64 | Docker |
 | `cargo xtask android` | The suite on an Android device or emulator | [The Android SDK](#android) |
 | `cargo xtask ios` | The suite on an iPhone or iPad | [Xcode and a device](#ios) |
+| `cargo xtask macos` | The suite in a Network Extension on a Mac | [A signed app and a virtual machine](#macos) |
 | `cargo xtask table` | Writes the README's table of features by platform | |
 | `cargo xtask rehearse` | Tests, documents and uses the package as crates.io would take it | A clean tree |
 | `cargo xtask gate <tag>` | Refuses a release that is not ready | |
@@ -69,16 +71,16 @@ What `cargo xtask ci` checks:
   and `tests/ios`;
 - clippy on the crate and those libraries, with every warning denied;
 - the tests on this system;
-- the documentation of each target, as docs.rs builds it, with its warnings
-  denied;
+- the documentation of each target, with its warnings denied;
 - that the README's table is the one `cargo xtask table` writes;
-- a build with the oldest supported Rust, for each target.
+- a build with the oldest supported Rust, for each target but those of tvOS and
+  visionOS, which it has no standard library for.
 
 It fails where a target is not installed. The targets are listed in
-`xtask/src/main.rs`: one for each system the crate serves, and FreeBSD. Those
-of tvOS and visionOS are checked with the current Rust alone. The
-crate does not serve FreeBSD, but every type and function still builds
-there, and what needs the system fails with `Unsupported`.
+`xtask/src/main.rs`: one or more for each system the crate serves, and FreeBSD. The
+crate does not serve FreeBSD, but every type and function still builds there, and
+what needs the system fails with `Unsupported`. docs.rs builds the shorter list in
+`Cargo.toml`.
 
 What `cargo xtask gate` asks for: a tag that is `v` and the version, a dated
 entry in the changelog, and a package that omits `publish` or sets it to
@@ -116,8 +118,17 @@ sudo NETHERTUN_ROOT=1 cargo test --lib --test macos --test suite --test tunnel -
 This runs the unit tests, the tests that only macOS has, and the suite
 twice: on real interfaces, and in a stand-in for a packet tunnel.
 
-`cargo xtask macos` runs the suite a third time, in a real Network Extension
-that Apple's sandbox confines, by the same app as on iOS:
+#### In a Network Extension
+
+`cargo xtask macos` runs the suite a third time, in a real Network Extension that
+Apple's sandbox confines, by the same app as on iOS.
+
+> **It changes this Mac's network, without `NETHERTUN_ROOT` too.** Run it in a
+> virtual machine: name a launcher of your own in `NETHERTUN_MACOS_LAUNCH` that takes
+> the app there.
+
+[`tests/ios/README.md`](tests/ios/README.md#on-a-mac) says how to set up the team and
+the Mac. In a virtual machine set up so, the script here installs and launches the app:
 
 ```sh
 NETHERTUN_MACOS_LAUNCH=xtask/macos/launch.sh NETHERTUN_IOS_TEAM=<team> cargo xtask macos
@@ -128,12 +139,6 @@ NETHERTUN_MACOS_LAUNCH=xtask/macos/launch.sh NETHERTUN_IOS_TEAM=<team> cargo xta
 | none | Signs the app, and runs the whole suite in it |
 | `--build` | Builds the app unsigned, and runs nothing |
 | `--keep` | Leaves the VPN allowed for the next run |
-
-The run changes the network of the Mac it runs on, so
-`NETHERTUN_MACOS_LAUNCH` names the program that launches the app: the script
-above for this Mac, or one of your own that takes the app to a virtual
-machine. [`tests/ios/README.md`](tests/ios/README.md) says how to set up the
-team and the Mac.
 
 ### Windows
 
@@ -183,7 +188,8 @@ Which device it takes:
 
 - **An emulator** that `adb` reaches. It takes the VPN's consent over `adb`.
 - **A real device** only where `ANDROID_SERIAL` names it. Accept the app's
-  request on its screen.
+  request on its screen. The command then also tries, as root through `su`, to take
+  the suite's own tunnel away. Where the device refuses, that check is skipped.
 
 It switches the device's networks, and ends with airplane mode off, Wi-Fi on,
 the device awake and the app uninstalled.
@@ -262,15 +268,16 @@ only its own lines count.
 
 ### A packet tunnel without a phone
 
-`tests/tunnel.rs` runs the suite on macOS with a stand-in for the system's
-provider, through the code that macOS and iOS share. It runs as root outside
-an app's sandbox, and does not show what only the system does, such as
-keeping the provider's own sockets out of the tunnel. When a run on a device
-or in a Network Extension finds a fault in the crate, add a
-test there or in the unit tests.
+**Found a fault on a device or in a Network Extension?** Add a test that shows it
+without one, in `tests/tunnel.rs` or the unit tests.
 
-`tests/suite/host.rs` runs the scenarios in every tunnel: the phones', a Mac's
-Network Extension's and this stand-in's.
+- **The stand-in.** `tests/tunnel.rs` runs the suite on macOS with a stand-in for the
+  system's provider, through the code that macOS and iOS share.
+- **What it does not show.** It runs as root outside an app's sandbox, and leaves out
+  what only the system does, such as keeping the provider's own sockets out of the
+  tunnel.
+- **The runner.** `tests/suite/host.rs` runs the scenarios in every tunnel: on phones,
+  in a Mac's Network Extension and in the stand-in.
 
 ### Malformed input
 
@@ -312,26 +319,25 @@ address cleanup set it for a child process they start.
 
 ### Add a capability
 
-A capability is one thing a program can do. Name it from the program's side,
-not from how the crate does it: `Read…` for what the system holds,
-`Change…` for any interface or the system, and another verb for the
-program's own interface. Where a system could support one part and not
-another, such as reading and changing, make each part a capability. List
-those that every system supports too.
+First see whether the crate can emulate what a system lacks. Then give each thing a
+program can do a capability of its own, those that every system supports too. Where a
+system could support one part and not another, such as reading and changing, each part
+is one. Name it from the program's side:
 
-First see whether the crate can emulate what a system lacks. Then:
+- `Read…` for what the system holds;
+- `Change…` for any interface or the system;
+- another verb for the program's own interface.
 
 1. Add it to `Capability` and `Capability::ALL`, which a test in
    `src/lib.rs` compares.
 2. Answer it in each system's `supported`.
 3. Give it a row in `xtask/src/table.rs`, and run `cargo xtask table`.
 4. Add it to `CAPABILITIES` in `tests/suite/scenarios.rs`.
-5. Write its own test in `tests/suite/capabilities.rs`: do what it names and
-   look for the effect in the system, or check the refusal where the system
-   lacks it. List it in `ALL` of `tests/suite/scenarios.rs`, and in `capability_tests!` of
+5. Write its test in `tests/suite/capabilities.rs`: do what it names and look for the
+   effect in the system, or check the refusal where the system lacks it.
+6. List the test in `ALL` of `tests/suite/scenarios.rs`, and in `capability_tests!` of
    `tests/suite.rs` as `capability_` and its name, such as
-   `capability_close_interface`.
-   `every_capability_has_a_test` fails without one.
+   `capability_close_interface`. `every_capability_has_a_test` fails without one.
 
 ### Change the table of features by platform
 
@@ -387,11 +393,13 @@ checks that the full tunnel puts the default routes and the resolver file
 back, and that the handover's engine reads a packet and both processes end
 well.
 
-`examples/app/` holds the parts of a tunnel app, for a developer to copy. The
-checks compile each part: `cargo xtask ci` the engine for every target,
-`cargo xtask ios` and `macos` the Swift, and `cargo xtask android` the Java. After
-a change to one, run the app on a device, since none of them shows that the tunnel
-comes up.
+`examples/app/` holds the parts of a tunnel app, for a developer to copy. **After a
+change to one, run the app on a device.** The checks compile each part, and none shows
+that the tunnel comes up:
+
+- the engine in Rust: `cargo xtask ci`, for every target;
+- the Swift: `cargo xtask ios` and `cargo xtask macos`;
+- the Java: `cargo xtask android`.
 
 ## Layout
 
@@ -421,12 +429,12 @@ comes up.
 | `resolver.rs` | Resolvers of any interface, and those the system uses |
 | `system.rs` | Interfaces, addresses, forwarding, and binding a socket |
 | `handover.rs` | Handing a device to another process, and the relay |
-| `setup.rs`, `tunnel.rs` | What a program gives the crate for its system, and a phone's tunnel |
+| `setup.rs`, `tunnel.rs` | What a program gives the crate for its system, and an app's tunnel |
 | `error.rs` | The errors, the same on every system |
 | `undo.rs` | Undoing everything set up with a tag, and the calls in progress with each |
 | `state.rs` | The process's one record of its interfaces, routes, resolvers and addresses |
 | `prefer.rs`, `order.rs` | The order of routes to one destination, and of resolvers for the same names |
-| `reserve.rs` | Routes in reserve in a phone's tunnel |
+| `reserve.rs` | Routes in reserve in an app's tunnel |
 | `clamp.rs` | Route MTUs, where the system does not hold to them |
 | `advert.rs` | Routes alone from router advertisements |
 | `emulate.rs` | A TAP interface over TUN |
@@ -440,7 +448,7 @@ comes up.
 | `linux/` | Netlink, network namespaces, systemd-resolved and `/etc/resolv.conf` |
 | `linux/android.rs`, `linux/android/` | JNI for `VpnService`, the system's networks and their watch |
 | `apple/` | What macOS and iOS share: the routing socket, the utun, and a packet tunnel's settings through the Objective-C runtime |
-| `macos/`, `ios/` | `feth` pairs and resolvers on macOS, and what only iOS has |
+| `macos/`, `ios/` | `feth` pairs and resolvers on macOS, and what only iOS, tvOS and visionOS have |
 | `windows/` | Wintun, `tap-windows6`, the IP Helper API and the Name Resolution Policy Table |
 | `unsupported.rs` | Any other system |
 
@@ -464,13 +472,14 @@ Several systems share these:
 | `src/main.rs` | The commands and the targets |
 | `src/table.rs` | The README's table |
 | `src/release.rs` | The rehearsal, the gate and the notes |
-| `src/android.rs`, `src/ios.rs`, `src/records.rs` | The runs on phones, and the check of the lines they print |
+| `src/android.rs`, `src/ios.rs`, `src/macos.rs`, `src/records.rs` | The runs in the VPN apps, and the check of the lines they print |
 | `src/skill.rs` | The check of the skill's form and links |
+| `macos/launch.sh` | Launches the suite's app on a Mac |
 | `linux/`, `systemd/`, `mingw/` | The containers' images, and the examples' run in `linux/examples.sh` |
 
 ## Rules
 
-### The same on every system
+### The same on every platform
 
 - **One API.** Every public type and function exists on every system. What a
   system lacks, the crate builds where the system offers a way.
@@ -496,7 +505,7 @@ the program's tag.
   the program leaves unset, the system decides.
 - `Tun::protect`, which the program calls, binds a socket on a desktop to the
   interface of the system's own first default route that leaves by another
-  interface. It changes no route.
+  interface. It changes no route. In an app's tunnel the system does it.
 - It changes a route of the system's only to give the program's preference
   and scope their effect, and puts it back:
   - on macOS, a preferred route takes the place of the system's route to its

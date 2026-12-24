@@ -3,13 +3,19 @@
 #
 #     xtask/macos/launch.sh <Suite.app> <run> [keep]
 #
-# The app stands in /Applications, where the system finds the packet tunnel
-# extension it holds. It needs the desktop of a signed-in user, who allows the
-# VPN when the app first asks.
+# The app goes to /Applications, where the system finds the packet tunnel
+# extension it holds. One there already is updated in place, since macOS forgets
+# the VPN the user allowed where it finds the app gone. It needs the desktop of a
+# signed-in user, who allows the VPN when the app first asks.
 set -eu
 
 app=$1
 shift
+installed=/Applications/$(basename "$app")
+if [ "$app" != "$installed" ]; then
+    rsync -a --delete "$app/" "$installed/"
+    app=$installed
+fi
 bundle=$(defaults read "$app/Contents/Info" CFBundleIdentifier)
 services=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support
 "$services/lsregister" -f "$app"

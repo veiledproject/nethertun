@@ -16,17 +16,17 @@ whole machine, so code that compiles can still take that network away.
 They hold for the whole program, not only for the lines you add. If the
 program you change breaks one, fix that too, or tell the user.
 
-1. **Drop the `Tun` on every way out.** The drop takes back the routes
-   and DNS servers. Ctrl-C, `SIGTERM` and `std::process::exit` end a
-   program without it, which can leave the machine without its own
-   default route or with a DNS server that is gone. Handle the signals,
-   let the loops end, and return from `main`. Where the program cannot
-   return, such as before `std::process::exit`, call `tag.undo()` first: it
-   takes back everything set up with the tag, whichever thread holds it. Call
-   it from a thread, not in the signal handler.
+1. **Give the network back on every way out.** The routes and DNS servers go when
+   the `Tun` drops. Ctrl-C, `SIGTERM`, `std::process::exit` and a return from `main`
+   while another thread holds the `Tun` drop nothing. That can leave the machine
+   without its default route, or with a DNS server that is gone.
+   - **Handle the signals.** Let the loops end, join the threads, and return.
+   - **Can't return?** Call `tag.undo()` before the program ends, from a thread and
+     never in the signal handler. It takes back everything set up with the tag,
+     whichever thread holds it.
 2. **Give the description a tag**, `with_tag(Tag::new(201)?)`, with a
    number of the program's own from 201 to 254. The next run then removes what
-   a killed run left. One running process at a time holds a tag.
+   a killed run left. On a desktop one running process at a time holds a tag.
 3. **Protect every socket that carries the tunnel**, before it connects
    or sends: `tun.protect(&socket)?`. Without it, a route through the
    tunnel sends the tunnel's own packets back into the tunnel. That
@@ -38,10 +38,10 @@ program you change breaks one, fix that too, or tell the user.
    route it all the same and drop the packets. Set the tunnel's DNS
    servers too, or names may still be asked outside it.
 5. **Clean up, look up the server's name, then make the interface**, in that
-   order, and keep the address. A killed run may have left a DNS server that
-   is gone, which `tag.clean_up()?` removes. Once the interface is there, the
-   lookup may go to the tunnel's DNS server, which the tunnel does not reach
-   yet.
+   order, and keep every address it has: the next network may carry IPv4 alone.
+   A killed run may have left a DNS server that is gone, which `tag.clean_up()?`
+   removes. Once the interface is there, the lookup may go to the tunnel's DNS
+   server, which the tunnel does not reach yet.
 6. **Follow the uplink.** `protect` ties the socket to the network of
    that moment. When `route::Watch` reports a change, make a new socket,
    protect it and connect again. Do it at every change: `route::defaults`
@@ -49,7 +49,8 @@ program you change breaks one, fix that too, or tell the user.
    would send traffic outside the tunnel meanwhile.
 7. **Retry only what waiting mends.** While the machine has no network, wait
    and try again. End the program on any other error, such as a missing
-   right: its routes would lead all traffic nowhere.
+   right, and on a socket that keeps failing: the routes would lead all traffic
+   nowhere.
 8. **Let the description do the set-up.** Don't run `ip`, `ifconfig`,
    `route`, `netsh` or `resolvectl`, and don't write `/etc/resolv.conf`.
    Use `Config`, and `Tun::apply` to change a running interface.
@@ -70,18 +71,23 @@ use std::io;
 use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use nethertun::{Config, ErrorKind, Resolvers, Route, Tag, Tun, route};
 
+type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
+
 const WAIT: Duration = Duration::from_millis(500);
 
-fn run(server: &str, stop: &AtomicBool) -> Result<(), Box<dyn Error>> {
+fn run(server: &str, stop: &AtomicBool) -> Result<()> {
     let tag = Tag::new(201)?;
     // A killed run may have left DNS servers that answer no more: they go
     // before the lookup.
     tag.clean_up()?;
-    let server = server.to_socket_addrs()?.next().ok_or("no address")?;
+    let servers: Vec<SocketAddr> = server.to_socket_addrs()?.collect();
+    if servers.is_empty() {
+        return Err("the server has no address".into());
+    }
     let config = Config::new("myvpn0")
         .with_tag(tag)
         // Room for the outer headers in a packet of 1500 bytes.
@@ -96,49 +102,65 @@ fn run(server: &str, stop: &AtomicBool) -> Result<(), Box<dyn Error>> {
     // No thread waits in a write, so each sees that it is to end.
     tun.device().set_nonblocking(true)?;
 
+    let mut failures = 0;
     while !stop.load(Relaxed) {
         // An error that waiting does not mend ends the program, and with it
         // the routes that would lead nowhere.
-        match connect(&tun, server)? {
-            Some(socket) => carry(&tun, &socket, &watch, stop)?,
-            None => thread::sleep(WAIT),
+        let Some(socket) = connect(&tun, &servers)? else {
+            thread::sleep(WAIT);
+            continue;
+        };
+        let began = Instant::now();
+        match carry(&tun, &socket, &watch, stop)? {
+            None => failures = 0,
+            // It worked for a while.
+            Some(_) if began.elapsed() > 20 * WAIT => failures = 1,
+            Some(e) if failures == 10 => return Err(e.into()),
+            Some(_) => failures += 1,
         }
     }
     // The interface drops here, and the machine's network is as before.
     Ok(())
 }
 
-/// Returns a socket to the server on the uplink of this moment, or `None`
-/// while the machine has no network.
-fn connect(tun: &Tun, server: SocketAddr) -> Result<Option<UdpSocket>, Box<dyn Error>> {
-    let any = if server.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" };
-    let socket = UdpSocket::bind(any)?;
-    match tun.protect(&socket) {
-        // No other default route.
-        Err(e) if e.kind() == ErrorKind::Refused => return Ok(None),
-        protected => protected?,
+/// Returns a socket to the first of the server's addresses that the uplink of
+/// this moment has a way to, or `None` while it has a way to none.
+fn connect(tun: &Tun, servers: &[SocketAddr]) -> Result<Option<UdpSocket>> {
+    for server in servers {
+        let any = if server.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" };
+        let socket = match UdpSocket::bind(any) {
+            // The machine may have IPv6 turned off.
+            Err(_) if server.is_ipv6() => continue,
+            bound => bound?,
+        };
+        match tun.protect(&socket) {
+            // No other default route of this IP version.
+            Err(e) if e.kind() == ErrorKind::Refused => continue,
+            protected => protected?,
+        }
+        match socket.connect(server) {
+            Err(e) if no_network(&e) => continue,
+            connected => connected?,
+        }
+        socket.set_read_timeout(Some(WAIT))?;
+        socket.set_write_timeout(Some(WAIT))?;
+        return Ok(Some(socket));
     }
-    match socket.connect(server) {
-        Err(e) if no_network(&e) => return Ok(None),
-        connected => connected?,
-    }
-    socket.set_read_timeout(Some(WAIT))?;
-    socket.set_write_timeout(Some(WAIT))?;
-    Ok(Some(socket))
+    Ok(None)
 }
 
 /// Carries packets until `stop` is set, the network changes or the socket
-/// fails.
+/// fails, and returns the socket's error where the network did not change.
 fn carry(
     tun: &Tun,
     socket: &UdpSocket,
     watch: &route::Watch,
     stop: &AtomicBool,
-) -> Result<(), Box<dyn Error>> {
+) -> Result<Option<io::Error>> {
     let over = AtomicBool::new(false);
     let done = || stop.load(Relaxed) || over.load(Relaxed);
     thread::scope(|s| {
-        let out = s.spawn(|| -> nethertun::Result<()> {
+        let out = s.spawn(|| -> Result<Option<io::Error>> {
             let mut packet = vec![0; 65_535];
             while !done() {
                 if !tun.readable(WAIT)? {
@@ -149,19 +171,20 @@ fn carry(
                     read => read?,
                 };
                 // Encrypt the packet here.
-                if socket.send(&packet[..n]).is_err_and(|e| !passes(&e)) {
-                    break;
+                match socket.send(&packet[..n]) {
+                    Err(e) if !passes(&e) => return Ok(Some(e)),
+                    _ => {}
                 }
             }
-            Ok(())
+            Ok(None)
         });
-        let back = s.spawn(|| -> nethertun::Result<()> {
+        let back = s.spawn(|| -> Result<Option<io::Error>> {
             let mut datagram = vec![0; 65_535];
             while !done() {
                 let n = match socket.recv(&mut datagram) {
                     Ok(n) => n,
                     Err(e) if passes(&e) => continue,
-                    Err(_) => break,
+                    Err(e) => return Ok(Some(e)),
                 };
                 // Decrypt and check the datagram here.
                 match tun.write(&datagram[..n]) {
@@ -170,23 +193,27 @@ fn carry(
                     written => written?,
                 }
             }
-            Ok(())
+            Ok(None)
         });
         let mut watched = Ok(false);
         while !done() && !out.is_finished() && !back.is_finished() && matches!(watched, Ok(false)) {
             watched = watch.changed(WAIT);
         }
+        let mut changed = matches!(watched, Ok(true));
         // One change of network is many of routes: let them settle, which
         // also keeps a socket that fails from being replaced at once.
         if !stop.load(Relaxed) {
             thread::sleep(WAIT);
-            while matches!(watch.changed(Duration::ZERO), Ok(true)) {}
+            while matches!(watch.changed(Duration::ZERO), Ok(true)) {
+                changed = true;
+            }
         }
         over.store(true, Relaxed);
-        out.join().expect("the thread does not panic")?;
-        back.join().expect("the thread does not panic")?;
+        let sent = out.join().expect("the thread does not panic")?;
+        let received = back.join().expect("the thread does not panic")?;
         watched?;
-        Ok(())
+        // A new socket mends what a change of network broke.
+        Ok(sent.or(received).filter(|e| !changed && !no_network(e)))
     })
 }
 
@@ -261,25 +288,27 @@ async fn read(tun: &Tun, packet: &mut [u8]) -> nethertun::Result<usize> {
   A `write` to a non-blocking device fails with `WouldBlock` where it has
   no room. Drop the packet, as a network does.
 
-## Systems
+## Platforms
 
-Write no `cfg` for the interface, its routes or its DNS servers. What a
-system cannot do fails with `ErrorKind::Unsupported`, and
-`supported(Capability::…)` says so beforehand. Each capability is one
-thing a program can do: `Read…` for what the system holds, `Change…` for
-any interface or the system, and the others, such as `SetResolvers` and
-`ScopeRoutes`, for the program's own interface.
+Write no `cfg` for the interface, its routes or its DNS servers. Ask
+`supported(Capability::…)` beforehand: what a system cannot do fails with
+`ErrorKind::Unsupported`. A capability is one thing a program can do:
 
-Android and iOS support no `Change…` capability. Put the routes,
-addresses and DNS servers of the tunnel in its `Config`, which needs
-none.
+- `Read…` reads what the system holds;
+- `Change…` changes any interface, or the system itself;
+- the others, such as `SetResolvers` and `ScopeRoutes`, are for the program's own
+  interface.
 
-| System | What the program needs |
-|--------|------------------------|
-| Linux | `CAP_NET_ADMIN`, and before Linux 5.7 `CAP_NET_RAW` for `protect`; as another account than root, also the folder `/run/nethertun`, from systemd's `RuntimeDirectory=nethertun` and `RuntimeDirectoryMode=0700` |
+An app has no `Change…` capability, on a phone or in a Network Extension on macOS. Put
+the routes, addresses and DNS servers of its tunnel in the `Config`, which needs none.
+
+| Platform | What the program needs |
+|----------|------------------------|
+| Linux | `CAP_NET_ADMIN`. Before Linux 5.7, `protect` also needs `CAP_NET_RAW` |
+| Linux, not as root | Also the folder `/run/nethertun`, from systemd's `RuntimeDirectory=nethertun` and `RuntimeDirectoryMode=0700` |
 | macOS | root, or a Network Extension, which gives its provider to `nethertun::setup` |
 | Windows | An administrator, and `wintun.dll` beside the program or given to `Setup::with_wintun`; a native TAP interface needs its own driver instead |
-| Android, iOS | A VPN app, which gives its service to `nethertun::setup` before `Tun::create` |
+| Android, and iOS with iPadOS, tvOS from 17 and visionOS | A VPN app, which gives its service or provider to `nethertun::setup` before any other call |
 
 A program can also keep these rights in a small helper and hand the
 device to an unprivileged process with `Handover`.
@@ -288,9 +317,10 @@ device to an unprivileged process with `Handover`.
 
 Decide by `Error::kind`, not by the message:
 
-- `PermissionDenied`: the program lacks the rights above. Tell the user.
+- `PermissionDenied`: the program lacks the rights above, or an app did not call
+  `setup`. Tell the user.
 - `NameInUse`: another interface has the name. Name yours after the
-  program, not `tun0`.
+  program, not `tun0`. In an Apple app: the provider has an interface already.
 - `Refused`: for a tag, another process that still runs holds it. For
   `protect`, the machine has no other default route now: wait for one.
 - `Unsupported`: this system cannot do it. Leave the part out and tell

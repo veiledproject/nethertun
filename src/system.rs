@@ -168,10 +168,11 @@ pub fn interfaces() -> Result<Vec<SystemInterface>> {
 /// still leaves by no other interface. What happens instead depends on the
 /// system:
 ///
-/// - In a tunnel on iOS, it enters the tunnel.
+/// - In an Apple packet tunnel, on macOS too, it enters the tunnel, for each IP
+///   version the tunnel has an address of.
 /// - On Linux, and in the program's tunnel on Android, an IPv4 packet enters
 ///   the interface, and sending an IPv6 one fails.
-/// - On macOS and Windows, sending it fails.
+/// - On macOS through any other interface, and on Windows, sending it fails.
 ///
 /// An Android device with a kernel before Linux 5.7 lets no app hold a socket
 /// that firmly: there such a packet leaves by the network beneath the tunnel.

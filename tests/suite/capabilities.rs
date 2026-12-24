@@ -976,6 +976,13 @@ pub(crate) fn bind_socket() {
             // With no route through the interface, the socket leaves by no
             // other: it enters the interface or fails, as the system has it.
             for (to, what) in [(FAR, "no-route-4"), (FAR6, "no-route-6")] {
+                if cfg!(target_os = "android")
+                    && !to.contains(':')
+                    && kernel().is_some_and(|k| k < (5, 7))
+                {
+                    skip_part("no route: before Linux 5.7 the socket leaves beneath the tunnel");
+                    continue;
+                }
                 let sent = send_bound(tun.index(), to, what);
                 let found = if ends_in(&tun, what) {
                     NoRoute::Enters

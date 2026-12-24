@@ -32,10 +32,10 @@ use crate::{Capability, supported};
 ///
 /// | System | The helper runs as |
 /// |--------|--------------------|
-/// | Linux, macOS | root |
+/// | Linux, macOS outside an app's sandbox | root |
 /// | Windows | an elevated administrator, or the system |
 /// | Android | the app's own user, or the system's account |
-/// | iOS, and an app's Network Extension on macOS | the packet tunnel provider, with the folder of the app group given to [`crate::Setup::with_handover_folder`] in both processes |
+/// | iOS, tvOS, visionOS, and an app's sandbox on macOS | the app's own user, with the folder of the app group given to [`crate::Setup::with_handover_folder`] in both processes |
 ///
 /// On iOS every app runs as the user `mobile`, which is the account to name:
 /// the group's folder is what keeps other apps out. On macOS name the user who
@@ -44,7 +44,7 @@ use crate::{Capability, supported};
 ///
 /// # A helper without root
 ///
-/// On Linux and macOS a helper without root names its own account, since it
+/// On Linux, and on macOS outside an app's sandbox, a helper without root names its own account, since it
 /// can give its socket to no other, and the engine runs as that account too.
 /// They meet at a path, with [`Handover::listen_at`] and
 /// [`Handover::receive_at`], in a folder of the helper's own made with mode
@@ -126,8 +126,8 @@ impl Handover {
     /// - [`ErrorKind::NameInUse`] where another helper listens under the name, or
     ///   on Android and Windows, where any process may take a name, another
     ///   process holds it;
-    /// - [`ErrorKind::PermissionDenied`] on iOS, where [`crate::setup`] was given
-    ///   no folder;
+    /// - [`ErrorKind::PermissionDenied`] on iOS, tvOS and visionOS, and in an
+    ///   app's sandbox on macOS, where [`crate::setup`] was given no folder;
     /// - [`ErrorKind::Unsupported`] where [`Capability::HandOverDevice`] is not
     ///   supported.
     ///
@@ -191,7 +191,8 @@ impl Handover {
     ///   Windows, another process holds the pipe it names;
     /// - [`ErrorKind::InvalidInput`], but on Windows, whose pipes are in no
     ///   folder, where the path's folder belongs to another account, or its group
-    ///   or others may write it, and where a helper without the system's account
+    ///   or others may write it, but for the group of an app's own folder on
+    ///   Android, and where a helper without the system's account
     ///   names another account than its own or a folder that is not its own;
     /// - [`ErrorKind::Unsupported`] where [`Capability::HandOverDevice`] is not
     ///   supported.
@@ -343,7 +344,8 @@ impl Handover {
     /// - [`ErrorKind::InvalidInput`] for a name that is not valid;
     /// - [`ErrorKind::TimedOut`] where nothing comes in time;
     /// - [`ErrorKind::PermissionDenied`] where the process listening there is not
-    ///   one a helper may be, or on iOS where [`crate::setup`] was given no folder;
+    ///   one a helper may be, or on iOS, tvOS and visionOS, and in an app's
+    ///   sandbox on macOS, where [`crate::setup`] was given no folder;
     /// - [`ErrorKind::Unsupported`] where [`Capability::HandOverDevice`] is not
     ///   supported.
     ///
@@ -382,8 +384,8 @@ impl Handover {
     /// knows, and with:
     ///
     /// - [`ErrorKind::TimedOut`] where nothing comes in time;
-    /// - [`ErrorKind::InvalidInput`] where the path's folder, on Linux, macOS,
-    ///   Android or iOS, belongs to neither the system's account nor this
+    /// - [`ErrorKind::InvalidInput`] where the path's folder, on every system but
+    ///   Windows, belongs to neither the system's account nor this
     ///   process's, or its group or others may write it, as
     ///   [`Handover::listen_at`] refuses it;
     /// - [`ErrorKind::PermissionDenied`] where the process listening at `path` is

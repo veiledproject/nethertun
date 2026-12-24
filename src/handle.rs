@@ -36,7 +36,8 @@ macro_rules! interface_handle {
             ///
             /// **To keep a destination inside the interface throughout**, add
             /// the new route beside the old, as one of another preference,
-            /// before you drop the old. On Windows the two must also differ in
+            /// before you drop the old. In an app's tunnel, which holds one route to
+            /// a destination, neither may be in reserve. On Windows the two must also differ in
             /// their gateway or interface: Windows keeps one route to a
             /// destination through one interface and gateway, and refuses a
             /// second there with [`crate::ErrorKind::Refused`]. A direct route
@@ -74,15 +75,16 @@ macro_rules! interface_handle {
             ///
             /// - **A read or write in progress ends** with
             ///   [`crate::ErrorKind::Stopped`].
-            /// - **A wait in progress ends**, and says the device is ready: the
-            ///   read after it fails with [`crate::ErrorKind::Stopped`]. An async
-            ///   task that waits is woken the same way.
+            /// - **A wait in progress ends.** It fails with
+            ///   [`crate::ErrorKind::Stopped`] itself, or says the device is ready
+            ///   and the read after it fails so. An async task that waits is woken
+            ///   the same way.
             /// - **Every later call** that reads, writes, changes or asks the
             ///   system fails with [`crate::ErrorKind::Stopped`]. The
             ///   description, name and index it had can still be read.
             /// - **A call after one that succeeded** does nothing.
             ///
-            /// In an app's tunnel on iOS, or in a Network Extension on macOS,
+            /// In an app's tunnel on iOS, tvOS and visionOS, or in a Network Extension on macOS,
             /// the interface itself is the provider's: this clears its settings
             /// and leaves it to the provider, which can hand it over again.
             ///
@@ -159,8 +161,8 @@ macro_rules! interface_handle {
             ///   On macOS a default route replaced by one through this
             ///   interface stays scoped to its own, and counts too.
             /// - **On Android** it is `VpnService.protect`.
-            /// - **On iOS**, and in a Network Extension on macOS, it does
-            ///   nothing: a packet tunnel provider's own connections leave
+            /// - **In an Apple packet tunnel**, on macOS too, it does nothing, and
+            ///   does not look at the socket: a provider's own connections leave
             ///   outside its tunnel already.
             ///
             /// To use another interface, bind the socket with
@@ -171,8 +173,8 @@ macro_rules! interface_handle {
             /// Fails where the system refuses, and with
             /// [`crate::ErrorKind::Refused`]:
             ///
-            /// - where no default route of the socket's version leaves by
-            ///   another interface;
+            /// - where the crate binds the socket and no default route of its
+            ///   version leaves by another interface;
             /// - on Linux, from a thread in another network namespace, whose
             ///   routes are others.
             pub fn protect(&self, socket: &impl crate::Socket) -> crate::Result<()> {

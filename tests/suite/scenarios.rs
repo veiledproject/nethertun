@@ -3608,7 +3608,7 @@ pub(crate) fn the_readme_table_tells_what_is_supported() {
             }
             // A program that runs as root with a packet tunnel provider's
             // tunnel does what root does, but the tunnel carries IP alone.
-            _ if *capability == Capability::CreateNativeTap && handed() => false,
+            _ if *capability == Capability::CreateNativeTap && stand_in() => false,
             _ => yes,
         };
         assert_eq!(
@@ -3669,12 +3669,18 @@ fn condition(text: &str) -> bool {
 
 /// Returns whether systemd-resolved runs, as the test knows it apart from
 /// the crate: in the containers of `cargo xtask linux`, from which of them
-/// it runs in; elsewhere, from its socket for the programs that ask it.
+/// it runs in; elsewhere, from its socket for the programs that ask it and
+/// the program the crate sets it with.
 fn resolved_runs() -> bool {
     if std::env::var_os("NETHERTUN_CONTAINER").is_some() {
         return std::env::var_os("NETHERTUN_RESOLVED").is_some();
     }
-    std::path::Path::new("/run/systemd/resolve/io.systemd.Resolve").exists()
+    [
+        "/run/systemd/resolve/io.systemd.Resolve",
+        "/usr/bin/resolvectl",
+    ]
+    .iter()
+    .all(|p| std::path::Path::new(p).exists())
 }
 
 /// Read the system's architecture independently of the crate. An x64

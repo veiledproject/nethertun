@@ -57,7 +57,9 @@ pub enum ErrorKind {
     /// does not fit its prefix or an MTU out of range.
     InvalidInput,
     /// Another interface already has the name asked for, or another
-    /// helper listens under the handover's name or at its path.
+    /// helper listens under the handover's name or at its path. An app's packet
+    /// tunnel provider holds one interface, and a second gets this whatever its
+    /// name.
     NameInUse,
     /// The interface, its device, or something else named is not there,
     /// such as an account, a file or a helper.

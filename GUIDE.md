@@ -31,8 +31,8 @@ gives every condition and limitation of each system.
 
 Making an interface or changing the system's routes needs rights:
 
-| System | What the program needs |
-|--------|------------------------|
+| Platform | What the program needs |
+|----------|------------------------|
 | Linux | `CAP_NET_ADMIN`, which root holds |
 | macOS | root, or to be a Network Extension (see [Making a tunnel app](#making-a-tunnel-app)) |
 | Windows | An administrator |
@@ -74,10 +74,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
   never from a file another account may write, such as one in the
   working directory.
 - A desktop program that ships `wintun.dll` beside itself needs no setup.
-- A phone's VPN app, or a Network Extension on macOS, gives the setup the
-  tunnel the system handed it, as [Making a tunnel app](#making-a-tunnel-app) shows. That is the one step
-  a phone needs.
-- A later call replaces the tunnel an earlier one gave.
+- A phone's VPN app, or a Network Extension on macOS, gives the setup the tunnel
+  the system handed it, as [Making a tunnel app](#making-a-tunnel-app) shows.
+  That is the one step a phone needs.
+- A later call replaces the tunnel an earlier one gave, and
+  `Setup::without_system_tunnel` takes it away.
 
 ## Making an interface
 
@@ -155,11 +156,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
   keep working, and it is the route again when the interface goes.
 - `Config::with_resolvers` sets the tunnel's DNS servers, on every
   system. **Preferred**, they answer every name before the system's own.
-- **To leave the system's default route as it is**, even if the program is
-  killed, take `Route::new("0.0.0.0/0".parse()?).beside_default()`, and the same
-  for `::/0`, in place of the preferred ones: several routes that together take
-  the same packets, but for two ranges no host of the internet has. See
-  [the reference](https://github.com/veiledproject/nethertun/blob/main/REFERENCE.md#leaving-the-systems-default-route-alone).
+- **Ask `supported(Capability::SetResolvers)` first on Linux**: a few systems let
+  no program set DNS servers, and `Tun::create` then fails with `Unsupported`.
 - Routes more specific than a default route, such as the uplink's own
   network, still take their own way. Making sure nothing leaves outside
   the tunnel, such as with a firewall, is the program's.
@@ -175,6 +173,31 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
   changes networks. The
   [Nethertun skill](https://github.com/veiledproject/nethertun/blob/main/skills/nethertun/SKILL.md#a-tunnel-client)
   has a whole one that does.
+
+### Keeping the system's default route
+
+A preferred default route stands before the system's, and on macOS in its place.
+To leave the system's as it is, even if the program is killed, take the routes of
+`Route::beside_default` instead: several that together take the same packets, but
+for two ranges [no host of the internet
+has](https://github.com/veiledproject/nethertun/blob/main/REFERENCE.md#leaving-the-systems-default-route-alone).
+
+```rust
+use nethertun::{Config, Route};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut config = Config::new("tun0")
+        .with_address("10.9.0.2/24".parse()?)
+        .with_address("fd00:9::2/64".parse()?);
+    for destination in ["0.0.0.0/0", "::/0"] {
+        for route in Route::new(destination.parse()?).beside_default() {
+            config = config.with_route(route);
+        }
+    }
+    println!("{} routes", config.routes().len());
+    Ok(())
+}
+```
 
 Run `cargo run --example full_tunnel`, on a machine whose network you
 can afford to lose for a while. Let it run for three seconds and exit.
@@ -209,14 +232,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
   one, and the names under the domain go unanswered.
 - A route's MTU holds on every system. Where the system keeps no MTU
   with a route, the crate holds the interface's packets to it.
-- Every system takes DNS servers for all names, but for a Linux system whose
-  `/etc/resolv.conf` another program's manager writes. Some cannot take them for
-  some domains alone, and on Linux a process outside the machine's own
-  network namespace cannot set any.
-  `supported` tells the program so before it asks, and the program
-  makes its own choice.
-- Two sets of resolvers for different lists of domains that share one
-  would both be first for it, so the second fails with `Refused`.
+- **Ask `supported` first**, and choose what to do without:
+  - `SetDomainResolvers` for the names under some domains. Android and some Linux
+    systems lack it.
+  - `SetResolvers` for every name. Only Linux may lack it: where another manager
+    writes `/etc/resolv.conf`, and outside the machine's own network namespace.
+- **On an Apple packet tunnel**, DNS servers for some domains need a tunnel without
+  a default route, one in reserve included.
+- **One set for a domain.** Two sets for different lists that share a domain would
+  both be first for it, so the second fails with `Refused`.
 
 Run `cargo run --example split_tunnel`.
 
@@ -306,9 +330,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 ## Changing a running interface
 
 `Tun::apply` changes the interface to a new description. It does only
-what differs, and where a step fails it puts back what it changed, so
-the interface keeps the description it held. Another thread can read
-packets meanwhile.
+what differs. Where a step fails, it puts back what it changed; where that fails
+too, the error says so, and [part of the change may
+remain](https://github.com/veiledproject/nethertun/blob/main/REFERENCE.md#descriptions-and-changes).
+Another thread can read packets meanwhile.
 
 ```rust,no_run
 use nethertun::{Config, Route, Tun};
@@ -331,11 +356,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 an address, the MTU, the resolvers, the forwarding or the tag.
 
 - **To repair the interface**, apply the description it holds:
-  `tun.apply(&tun.config())?` puts right an address, route, MTU or forwarding
-  that another program removed or changed, and gives DNS servers again that the
-  system lost. On Linux it also puts back the
-  routing rules that Nethertun's routes need. An app's tunnel is the system's to
-  keep, and is left as it is.
+  `tun.apply(&tun.config())?`. That puts right an address, route, MTU or
+  forwarding that another program removed or changed, and on Linux the routing
+  rules its routes need. It gives DNS servers again that the system lost.
+- **An app's tunnel is not repaired**: the system keeps it.
 - **The name stays**, and a TAP interface keeps its mode. A description that
   asks for another fails with `InvalidInput`.
 - **A changed route goes first.** It is removed before its new form is added,
@@ -386,8 +410,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
   the interface's name is free for another.
 - **When it fails**, the error says what the system refused to give back. Call it
   again to try the rest again. Dropping the interface cannot tell you.
-- **A wait on the device**, in a thread or an async task, ends as ready, and the
-  read after it gives `Stopped`.
+- **A wait on the device**, in a thread or an async task, ends too: with `Stopped`,
+  or as ready, and the read after it gives `Stopped`.
 - **In an app's tunnel** on iOS, or a Network Extension on macOS, the tunnel
   itself stays the provider's, with its settings cleared.
 
@@ -395,10 +419,16 @@ Run `cargo run --example change`, which ends its reader this way.
 
 ## Ending the program
 
-A program that returns from `main` drops its interfaces, and the machine's
-network is as before. `std::process::exit` drops nothing, and neither does a
-signal such as Ctrl-C. `Tag::undo` takes back everything the program set up with
-the tag, in one call and from any thread:
+The machine's network is as before once every interface has dropped. These end a
+program without dropping anything:
+
+- a signal, such as Ctrl-C;
+- `std::process::exit`;
+- a return from `main` while another thread still holds the interface.
+
+What stays then can be a DNS server that is gone, above all on Windows. So let the
+threads end and join them, or call `Tag::undo`. It takes back everything the program
+set up with the tag, in one call and from any thread:
 
 ```rust,no_run
 use nethertun::{Config, Tag, Tun};
@@ -439,10 +469,8 @@ Run `cargo run --example shut_down`.
 
 ## Errors
 
-Every error is a `nethertun::Error`. Its `ErrorKind` means the same on
-every system, its message says what was being done to which interface,
-and its source is what the system reported, where it reported anything.
-A program decides by the kind:
+Every error is a `nethertun::Error`. Decide by its `ErrorKind`, which means the
+same on every platform:
 
 ```rust,no_run
 use nethertun::{Config, ErrorKind, Tun};
@@ -451,10 +479,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     match Tun::create(&Config::new("tun0").with_address("10.7.0.1/24".parse()?)) {
         Ok(_tun) => println!("up"),
         Err(e) if e.kind() == ErrorKind::PermissionDenied => {
-            eprintln!("run it as an administrator: {e}");
+            eprintln!("it needs an administrator, or in an app the setup: {e}");
         }
         Err(e) if e.kind() == ErrorKind::NameInUse => {
-            eprintln!("another interface is called tun0");
+            eprintln!("another program has tun0, or this app has a tunnel: {e}");
         }
         Err(e) => return Err(e.into()),
     }
@@ -462,15 +490,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-- A wrong description fails with `InvalidInput` before the system is
-  asked anything, on every system.
-- A change the system does not hold afterwards fails with `Mismatch`,
-  since the crate reads back what it set.
-- What a system cannot do at all fails with `Unsupported`, as the next
-  section shows.
-- An error prints what was being done; its `source()` is the system's
-  error, and `raw_os_error` its code, so a report that walks the chain,
-  as `anyhow` does, names each once.
+- **`InvalidInput`**: the description is wrong. Nothing was changed.
+- **`Refused`**: the system refused a change, or the description breaks a rule the
+  crate holds every system to, such as a gateway outside the interface's networks.
+- **`Mismatch`**: the system does not hold what was set. The crate reads back what
+  it changed.
+- **`Unsupported`**: this system cannot do it, as the next section shows.
+- **To report an error**, print it and its causes. It says what was being done, to
+  which interface. `source()` is the system's error, and `raw_os_error` its code. A
+  report that walks the chain, as `anyhow` does, names each once.
 
 ## What each platform supports
 
@@ -538,8 +566,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 - **One running process at a time** holds a tag on Linux, macOS and Windows. A
   second fails with `Refused`, rather than remove what the first holds. The tag
   is free again when that process ends, however it ends.
-- **On Android and iOS** the system keeps nothing of a killed run, so there is
-  nothing to remove.
+- **In an app's tunnel**, on Android, iOS or macOS, the system keeps nothing of a
+  killed run. So there is nothing to remove, and a tag keeps no other process out.
 - **To clean up alone**, without making an interface, call
   `Tag::new(201)?.clean_up()?`: in a command that puts the machine right after
   the program was killed, or before the program looks up its server's name.
@@ -773,40 +801,29 @@ description a tag, as the example does, and the next run removes it.
 
 ## Making a tunnel app
 
-On Android, iOS, iPadOS, tvOS and visionOS a program makes no interface itself:
-the system makes a tunnel for an app that is a VPN. A Mac app in its sandbox works
-the same way.
-
-```text
-the app  --turns on-->  the provider  --hands over its tunnel-->  the engine
-```
-
-| Part | On Apple's systems | On Android |
-|------|--------------------|------------|
-| **The app** asks the user | `NETunnelProviderManager` | `VpnService.prepare` |
-| **The provider** has the tunnel | A Network Extension, in a process of its own | A `VpnService` |
-| **The engine**, your Rust code, carries the packets | A static library | A shared library |
-
-What happens, in order:
-
-1. The user turns the tunnel on, and allows the VPN the first time.
-2. The system starts the provider, which calls the engine on a thread of its own.
-3. The engine gives the provider to `nethertun::setup`, then makes the interface
-   with `Tun::create`.
-4. The engine reads and writes packets.
-5. The user turns it off, and the provider has the engine close the interface.
+On a phone, and in the sandbox of a Mac app, the system makes the tunnel, for an app
+that is a VPN. A Mac program that runs as root needs none of this.
 
 > **Start from
 > [`examples/app`](https://github.com/veiledproject/nethertun/tree/main/examples/app).**
 > It holds the least such an app needs, in Rust, Swift and Java, with the steps in
 > Xcode and Android Studio.
 
-A Mac program that runs as root needs none of this.
+| Part | On Apple platforms | On Android |
+|------|--------------------|------------|
+| **The app** asks the user | `NETunnelProviderManager` | `VpnService.prepare` |
+| **The provider** has the tunnel | A Network Extension, in a process of its own | A `VpnService` |
+| **The engine**, your Rust code, carries the packets | A static library | A shared library |
+
+1. The user turns the tunnel on, and allows the VPN the first time.
+2. The system starts the provider, which calls the engine on a thread of its own.
+3. The engine gives the provider to `nethertun::setup`, then calls `Tun::create`,
+   and reads and writes packets.
+4. The user turns it off, and the provider has the engine close the interface.
 
 ### The engine's start
 
-This is the one step that differs. On Android it is as below, and on Apple's
-systems `SystemTunnel::apple(provider)` takes the place of `SystemTunnel::android`:
+This is the one step that differs. On Android:
 
 ```rust,no_run
 use std::ffi::c_void;
@@ -843,19 +860,47 @@ fn main() {
 }
 ```
 
-`Tun::create` returns once the system routes the app's traffic into the tunnel.
+On Apple platforms the provider is all it takes, and nothing can fail before the
+setup:
 
-**Forgot the setup?** `Tun::create` then fails with `PermissionDenied`, since an
-app may not make an interface itself. On Android so does reading the system's
-routes, interfaces and addresses.
+```rust,no_run
+use std::ffi::c_void;
 
-### On all of them
+use nethertun::{Setup, SystemTunnel};
+
+/// Called from the app's `NEPacketTunnelProvider`, with itself.
+///
+/// # Safety
+///
+/// `provider` is an `NEPacketTunnelProvider *`, valid for the call.
+unsafe fn start(provider: *mut c_void) -> nethertun::Result<()> {
+    // SAFETY: as the function's contract states; the crate retains it.
+    let tunnel = unsafe { SystemTunnel::apple(provider) };
+    nethertun::setup(&Setup::new().with_system_tunnel(tunnel))
+    // Then the same as above.
+}
+
+fn main() {
+    let _ = start;
+}
+```
+
+- **When it is ready.** `Tun::create` returns once the system has taken the tunnel's
+  settings. The [reference](https://github.com/veiledproject/nethertun/blob/main/REFERENCE.md#vpn-apps-on-android-and-apple-platforms)
+  says what each platform shows of it.
+- **When it ends.** Close the interface on every way out, a lost server included. A
+  tunnel that stays takes the traffic to an engine that no longer carries it.
+- **Forgot the setup?** `Tun::create` then fails with `PermissionDenied`. On Android
+  so does reading the system's routes, interfaces and addresses.
+
+### On every platform
 
 - **An address is required.** Android makes no tunnel without one, and a
   packet tunnel takes routes of an IP version only beside an address of
   that version. Otherwise `Tun::create` fails with `InvalidInput`.
-- **One route to a destination.** A route in reserve beside another route
-  to its destination fails with `Unsupported`.
+- **One route to a destination.** A route in reserve beside another to its
+  destination, or to the network of an address, fails with `Unsupported`. Scoped
+  routes do not count.
 - **Scoped routes** let the sockets bound to the tunnel with
   `system::bind` enter it while everything else keeps its way. The tunnel
   needs an address of the route's IP version.
@@ -883,28 +928,27 @@ routes, interfaces and addresses.
   IPv6 fails with `Unsupported`.
 - **The uplink.** `Tun::protect` is `VpnService.protect`.
 
-### On iOS, and in a Network Extension on macOS
+### On Apple platforms
 
-- **Setup.** `SystemTunnel::apple` takes the app's
-  `NEPacketTunnelProvider`.
-- **Linking.** An Xcode project that links your Rust code into an iOS app
-  as a static library also needs the linker flag `-lresolv`.
-- **Threads.** `Tun::create` and `apply` wait up to five seconds for the
-  provider to take the settings. Call them on a thread or dispatch queue
-  of the program's own, never on one where the system may deliver the
-  provider's callbacks. The same holds for `close` and for dropping the
-  interface.
-- **One interface.** A provider holds one at a time. When it drops, it
-  takes its settings from the provider.
-- **DNS.** A packet tunnel gets every name once it carries a default
-  route, so resolvers for some domains alone beside one fail with
-  `Unsupported`.
-- **The uplink.** The provider's own connections leave outside the tunnel
-  already.
-- **Its own tunnel alone.** An app's extension changes nothing else of the
-  system's: `supported` answers `false` for changing other interfaces'
-  routes, addresses and DNS servers, and the system's forwarding. Reading
-  them works.
+This holds on iOS, iPadOS, tvOS from 17 and visionOS, and in a Network Extension on
+macOS.
+
+- **Linking.** An app that links your Rust code as a static library also needs the
+  linker flag `-lresolv`.
+- **Threads.** `Tun::create`, `apply`, `close` and dropping the interface wait up to
+  five seconds for the provider's answer. Call them on a thread of the program's
+  own, never on one where the system may deliver the provider's callbacks.
+- **One interface.** A provider holds one at a time, and a second fails with
+  `NameInUse`. When it drops, it takes its settings from the provider.
+- **DNS.** Beside a default route, one in reserve included, DNS servers for some
+  domains alone fail with `Unsupported`: the system asks the tunnel's for every name.
+- **The uplink.** The provider's own connections leave outside the tunnel already,
+  and `Tun::protect` has nothing to do.
+- **Its own tunnel alone.** An app changes nothing else: `supported` answers `false`
+  for changing other interfaces' routes, addresses and DNS servers, and the system's
+  forwarding.
+- **Reading.** Every platform reads routes, addresses and the DNS servers for every
+  name. macOS alone also reads the forwarding and the DNS servers of some domains.
 
 ## Splitting a program by its rights
 
@@ -962,12 +1006,12 @@ fn main() {
 Only the account the helper names, by its name or, on Linux, macOS and
 Android, by its user id. The engine in turn trusts only some helpers:
 
-| System | Where the two meet | The helper the engine trusts |
-|--------|--------------------|------------------------------|
+| Platform | Where the two meet | The helper the engine trusts |
+|----------|--------------------|------------------------------|
 | Linux, macOS outside an app's sandbox | A folder only root may write | root |
 | Android | An abstract socket | A process of its own app's user, or of the system's account |
 | Windows | A named pipe | One whose pipe belongs to the administrators |
-| iOS, and an app's Network Extension on macOS | The folder of the app group | iOS: any that reaches the folder. macOS: one of the app's own user |
+| Apple platforms, in an app | The folder of the app group | One of the app's own user, or root |
 
 ### A helper without root, on Linux or macOS
 
@@ -980,14 +1024,15 @@ Android, by its user id. The engine in turn trusts only some helpers:
   other case fails with `InvalidInput`.
 - A folder of root's serves only a helper that runs as root.
 
-### From a Network Extension, on iOS and macOS
+### From a Network Extension
 
 - The packet tunnel provider listens, and the app receives.
 - Both name the folder of their app group with
   `Setup::with_handover_folder`, whose path is at most 86 bytes. Without
-  it both calls fail with `PermissionDenied`.
-- **The account** is `mobile` on iOS, the user of every app: only the group's
-  folder keeps other apps out. On macOS it is the user who runs the app.
+  it both calls fail with `PermissionDenied`. On macOS that is so in an app's sandbox.
+- **The account** is `mobile` on every Apple platform but macOS, the user of
+  every app: only the group's folder keeps other apps out. On macOS it is the
+  user who runs the app.
 - **An app without a sandbox** on macOS does not look in that folder by name.
   Use `Handover::listen_at` and `Handover::receive_at` with a path in it.
 
@@ -1085,12 +1130,11 @@ switching copies fails with `Refused`.
 
 ### Native TAP needs a driver
 
-The package of the `tap-windows6` driver must be in the system's driver
-store, where `install_tap_driver` puts it. Without it, or under
-emulation, `TapMode::Native` fails with `Unsupported` and
-`TapMode::Auto` uses Wintun. Every other system has nothing to install,
-and the call does nothing there, so a program's installer makes it the
-same way on every system.
+- **To install it**, call `install_tap_driver` with the package of the
+  `tap-windows6` driver. The call does nothing on other systems, so an installer
+  makes it everywhere.
+- **Without it**, or under emulation, `TapMode::Native` fails with `Unsupported`, and
+  `TapMode::Auto` uses Wintun.
 
 ### An x64 program on Windows on Arm
 
@@ -1128,9 +1172,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 ```
 
 Each list is bounded, and every entry is checked before the crate reads
-it, since what the system gives is treated as untrusted input. An entry that
-cannot be read makes the call fail, rather than go missing: show the error, and
-try again at the next change.
+it, since what the system gives is treated as untrusted input. Where a list cannot be
+read, the call fails: show the error, and try again at the next change. On Linux, a
+route or address of a form the crate does not know is left out.
 
 `SystemResolvers::own` is true for the DNS servers this process set. A program
 that looks for the machine's own leaves those out. Where the machine asks the

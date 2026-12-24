@@ -61,9 +61,10 @@
 //!   system can do something, and the [table of features by
 //!   platform](https://github.com/veiledproject/nethertun#features-by-platform)
 //!   shows them all. A call the system cannot serve fails with
-//!   [`ErrorKind::Unsupported`]. Two differ: a system that names interfaces
-//!   itself ignores the name asked for, and [`resolver::list`] leaves out the
-//!   servers of some domains where the system does not show them.
+//!   [`ErrorKind::Unsupported`].
+//! - **Two calls succeed all the same.** A system that names interfaces itself
+//!   ignores a valid name, and [`resolver::list`] leaves out the servers of some
+//!   domains where the system does not show them.
 //! - **Errors mean the same everywhere.** Match on [`Error::kind`]. The error's
 //!   source is what the system reported.
 //! - **Dropping cleans up.** When a [`Tun`] or [`Tap`] drops, its interface goes,
@@ -235,9 +236,10 @@ pub enum Capability {
     ProtectSocket,
     /// Bind a socket to an interface, with [`system::bind`].
     ///
-    /// A socket bound to a tunnel on iOS enters it for any destination,
-    /// whatever routes the tunnel has: [`system::bind`] says what each system
-    /// does where no route leads through the interface.
+    /// A socket bound to an Apple packet tunnel enters it for any destination of
+    /// an IP version the tunnel has an address of, whatever routes it has:
+    /// [`system::bind`] says what each system does where no route leads through
+    /// the interface.
     BindSocket,
     /// Watch the system's routes, addresses and interfaces for changes, with
     /// [`route::Watch`].
@@ -454,8 +456,9 @@ pub(crate) fn deadline(timeout: std::time::Duration) -> std::time::Instant {
 ///   [`Capability::ChangeDomainResolvers`] and
 ///   [`Capability::DisableLocalNames`], where systemd-resolved starts or stops.
 /// - **On macOS**, [`Capability::CreateNativeTap`], once the program is set up
-///   with a Network Extension's packet tunnel. In an app's extension, which may
-///   change nothing but its own tunnel, also [`Capability::ChangeRoutes`],
+///   with a Network Extension's packet tunnel. Where that program does not run
+///   as root, or is in an app's sandbox, it may change nothing but its own
+///   tunnel, so also [`Capability::ChangeRoutes`],
 ///   [`Capability::ChangeAddresses`], [`Capability::ChangeResolvers`],
 ///   [`Capability::ChangeDomainResolvers`] and
 ///   [`Capability::ChangeForwarding`].
@@ -538,7 +541,8 @@ pub fn install_tap_driver(inf: impl AsRef<std::path::Path>) -> Result<()> {
 /// standard library socket or one a networking library hands over.
 ///
 /// On Unix any descriptor is taken; one that is not a socket fails when bound
-/// or protected. Only the crate implements it.
+/// or protected. In an Apple packet tunnel [`Tun::protect`] has nothing to do, and
+/// looks at none. Only the crate implements it.
 ///
 /// # Examples
 ///

@@ -562,8 +562,8 @@ impl Route {
     /// - **macOS**: in place of the route to its destination. That one stays
     ///   scoped to its interface, for the sockets bound there, and is put back
     ///   when this one goes.
-    /// - **Android and iOS**: a tunnel's routes all come before the system's
-    ///   already.
+    /// - **An app's tunnel**, on Android, iOS and in a Network Extension on macOS:
+    ///   its routes all come before the system's already.
     #[must_use]
     pub fn preferred(mut self) -> Route {
         self.preference = Some(Preference::Preferred);
@@ -581,14 +581,15 @@ impl Route {
     ///   destination is there, and as the route when that one goes. While the
     ///   crate holds routes there, a thread of its own watches the routing
     ///   socket for the system's changes.
-    /// - **Android and iOS**: a tunnel's routes all come before the system's, so
-    ///   the crate holds this one out of the tunnel while the system has a route
+    /// - **An app's tunnel**, on Android, iOS and in a Network Extension on macOS:
+    ///   its routes all come before the system's, so the crate holds this one out of the tunnel while the system has a route
     ///   to its destination through another interface, and puts it in when the
     ///   system has none.
     ///
-    /// A phone's tunnel holds one route to a destination, so a description of
-    /// one that names a route in reserve beside another route to its
-    /// destination fails with [`ErrorKind::Unsupported`].
+    /// An app's tunnel holds one route to a destination. A description of one that
+    /// names a route in reserve beside another to its destination, the network of
+    /// an address included, fails with [`ErrorKind::Unsupported`]. Scoped routes
+    /// do not count.
     #[must_use]
     pub fn reserve(mut self) -> Route {
         self.preference = Some(Preference::Reserve);
@@ -1094,12 +1095,13 @@ pub(crate) fn check_address(a: Prefix) -> Result<()> {
 /// - **It counts even when it fails.** Once its arguments pass their checks
 ///   and the system supports what it asks, the call takes the tag, whether
 ///   or not it then fails or finds anything to do.
-/// - **On Android and iOS** the system keeps no record, and there is nothing
-///   to remove.
+/// - **In an app's tunnel**, on Android, iOS and in a Network Extension on
+///   macOS, nothing outlives the app: there is no record, and nothing to remove.
+///   On macOS that holds from the call of [`crate::setup`] on.
 ///
 /// # One process at a time
 ///
-/// On the systems that keep a record, one running process holds a tag. The
+/// Where a record is kept, one running process holds a tag. The
 /// first call of a second process with it fails with
 /// [`ErrorKind::Refused`], rather than remove what the first holds. The tag
 /// is free again when that process ends, however it ends.
@@ -1162,6 +1164,7 @@ impl Tag {
     /// |------|-------|
     /// | [`ErrorKind::Refused`] | another running process holds the tag |
     /// | [`ErrorKind::PermissionDenied`] | the process may not change the network, or the record is another account's |
+    /// | [`ErrorKind::Stopped`] | [`Tag::undo`] has ended the tag |
     ///
     /// It also fails where something could not be removed. That stays
     /// recorded, and the next call tries again.

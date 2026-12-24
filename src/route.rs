@@ -240,8 +240,7 @@ pub struct DefaultRoute {
     ///   the route's and its interface's together, so it reads its interface's
     ///   metric, or more where another program's preferred route came to the
     ///   destination first.
-    /// - **macOS** keeps no metric: an unscoped default route reads 0 and a
-    ///   scoped one 1.
+    /// - **macOS** keeps no metric, and it reads 0.
     pub metric: u32,
     /// Whether it is of IPv6.
     pub ipv6: bool,
@@ -276,6 +275,9 @@ impl DefaultRoute {
 /// system takes them: by version, then the program's preferred ones, the
 /// program's without a preference, the system's own by metric, and the
 /// program's in reserve.
+///
+/// Scoped default routes are not among them, such as the one macOS keeps for the
+/// uplink while a preferred route takes its place: [`list`] shows those.
 ///
 /// # Errors
 ///

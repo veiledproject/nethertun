@@ -132,8 +132,15 @@ mod tests {
         assert_eq!(address(&v6), Some("fd00::53".parse().unwrap()));
         assert_eq!(address(&[0; ADDRESS]), None);
         // Storage cut short, at every length.
-        for n in 0..24 {
-            assert_eq!(address(&v6[..n]), None, "{n}");
+        for (whole, size) in [(&v4, SOCKADDR_IN), (&v6, SOCKADDR_IN6)] {
+            for n in 0..size {
+                assert_eq!(address(&whole[..n]), None, "{n}");
+            }
+            assert!(address(&whole[..size]).is_some());
+            // A family the crate does not know, in a slot long enough.
+            let mut other = *whole;
+            other[1] = 1;
+            assert_eq!(address(&other), None);
         }
         // A length that does not hold its family's structure, whatever
         // the slot holds past it, none included.
