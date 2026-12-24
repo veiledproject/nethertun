@@ -347,7 +347,8 @@ Rust, Swift and Java to start one for Android, iOS and Apple's other systems.
 
 - **Windows.** Ship `wintun.dll` beside the program, or carry it in the
   binary and give it to `nethertun::setup`. A native TAP interface needs
-  OpenVPN's driver instead, which `install_tap_driver` installs.
+  OpenVPN's driver instead, which `install_tap_driver` installs. The guide
+  says [where to get each and what its licence asks](GUIDE.md#windows).
 - **Android, iOS and Network Extensions.** The app gives `nethertun::setup` the
   tunnel the system handed it, once at its start. The rest of the code is the
   same. [A tunnel app to start from](examples/app/README.md) has the parts.

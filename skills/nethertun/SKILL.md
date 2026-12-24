@@ -307,7 +307,7 @@ the routes, addresses and DNS servers of its tunnel in the `Config`, which needs
 | Linux | `CAP_NET_ADMIN`. Before Linux 5.7, `protect` also needs `CAP_NET_RAW` |
 | Linux, not as root | Also the folder `/run/nethertun`, from systemd's `RuntimeDirectory=nethertun` and `RuntimeDirectoryMode=0700` |
 | macOS | root, or a Network Extension, which gives its provider to `nethertun::setup` |
-| Windows | An administrator, and `wintun.dll` beside the program or given to `Setup::with_wintun`; a native TAP interface needs its own driver instead |
+| Windows | An administrator, and `wintun.dll` from wintun.net, of the program's architecture, beside the program or given to `Setup::with_wintun`; a native TAP interface needs its own driver instead |
 | Android, and iOS with iPadOS, tvOS from 17 and visionOS | A VPN app, which gives its service or provider to `nethertun::setup` before any other call |
 
 A program can also keep these rights in a small helper and hand the

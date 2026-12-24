@@ -1115,26 +1115,94 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ## Windows
 
+Windows has no TUN or TAP driver of its own, so a program ships one. Neither comes
+with the crate.
+
+| The program makes | Ship | From |
+|-------------------|------|------|
+| TUN interfaces, or emulated TAP | `wintun.dll` | [wintun.net](https://www.wintun.net) |
+| Native TAP interfaces | The `tap-windows6` package | [OpenVPN's releases](https://github.com/OpenVPN/tap-windows6/releases) |
+
+Most programs need `wintun.dll` alone.
+
 ### TUN needs `wintun.dll`
 
-A program supplies it in one of two ways:
+1. Download the ZIP archive from wintun.net and check it against the SHA-256 shown
+   there.
+2. Take the DLL of each architecture you build for: `bin/amd64` for
+   `x86_64`, and `bin/arm64` for `aarch64`.
+3. Install it in the folder of your `.exe`, and keep that folder writable by
+   administrators alone, as Program Files is.
 
-- as a file beside itself, or in the system's folder;
-- in its own binary, given to the setup with `Setup::with_wintun`, which
-  writes it where only administrators may write and checks its hash before
-  loading it.
+The DLL carries its driver and installs it when the program makes its first
+interface. There is no separate driver to install, and the program needs no code
+for it. While developing, put the DLL beside the built program, in
+`target\debug`, or in `target\debug\examples` for an example.
 
-Supply the DLL at startup. Once loaded, it stays in use for the life of
-the process. Repeating the setup with the same bytes succeeds, and
-switching copies fails with `Refused`.
+**A program that is one file** carries the DLL in its binary instead:
+
+```rust,ignore
+#[cfg(all(windows, target_arch = "x86_64"))]
+const WINTUN: &[u8] = include_bytes!("../wintun/bin/amd64/wintun.dll");
+#[cfg(all(windows, target_arch = "aarch64"))]
+const WINTUN: &[u8] = include_bytes!("../wintun/bin/arm64/wintun.dll");
+#[cfg(not(windows))]
+const WINTUN: &[u8] = &[];
+
+nethertun::setup(&Setup::new().with_wintun(WINTUN))?;
+```
+
+- Call `setup` at startup. It writes the DLL where only administrators may write,
+  and the crate checks its hash before loading it.
+- Once loaded, a DLL stays in use for the life of the process. Repeating the setup
+  with the same bytes succeeds, and switching copies fails with `Refused`.
 
 ### Native TAP needs a driver
 
-- **To install it**, call `install_tap_driver` with the package of the
-  `tap-windows6` driver. The call does nothing on other systems, so an installer
-  makes it everywhere.
-- **Without it**, or under emulation, `TapMode::Native` fails with `Unsupported`, and
-  `TapMode::Auto` uses Wintun.
+Ship this only if the program needs `TapMode::Native`, such as to join a bridge.
+
+1. Download `dist.win10.zip` from the newest release.
+2. Ship the folder of the machine's architecture, `amd64` or `arm64`, with its
+   `.inf`, `.cat` and `.sys` files together and unchanged. `devcon.exe` is not
+   needed.
+3. Call `install_tap_driver` with the path of the `.inf`, once, from your installer.
+   It runs as an administrator, and does nothing on other systems.
+
+Without the driver, `TapMode::Native` fails with `Unsupported`, and `TapMode::Auto`
+emulates TAP over Wintun.
+
+### The licences of the drivers
+
+Both let you ship the driver in your product's installer, open source or not. Their
+terms are not those of Nethertun, and this is a summary, so read them before you
+ship.
+
+| | `wintun.dll` | `tap-windows6` |
+|-|--------------|----------------|
+| Licence | Its own, `LICENSE.txt` in the archive | [GPL version 2](https://github.com/OpenVPN/tap-windows6/blob/master/COPYING) |
+| You may ship it | Beside software that uses it only through the API of `wintun.h`, as Nethertun does | Beside software that is a separate work; Nethertun only opens the driver's device |
+| You must | Leave the file as it is, notices included | Include the licence, and give or offer the driver's source for the version you ship |
+| Don't | Offer the DLL by itself, or promote your product with the names of Wintun or its authors | Put the driver under terms stricter than the GPL's |
+
+- **Don't sign the DLL again.** It is signed already, and a new signature changes
+  the file. Leave it out where your build signs every binary.
+- **Name what you ship in your third-party notices**, with the text of its licence.
+
+### Uninstalling
+
+- Call `Tag::clean_up` with each of the program's tags, then remove your own files,
+  the DLL among them.
+- Leave the drivers and the folder `nethertun` in Program Files: other programs may
+  use them.
+
+### When it fails
+
+| What you see | Why |
+|--------------|-----|
+| "wintun.dll was not found" | The DLL is not in the folder of the `.exe` that runs |
+| Windows' error 193 | The DLL is of another architecture than the program |
+| `PermissionDenied` | The program does not run as an administrator |
+| `Unsupported` for native TAP | The TAP driver is not installed, or the program runs under emulation |
 
 ### An x64 program on Windows on Arm
 

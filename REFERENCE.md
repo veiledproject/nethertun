@@ -807,7 +807,9 @@ that access from the start.
 
 ### `wintun.dll`
 
-A TUN interface is a Wintun adapter, which needs `wintun.dll`:
+A TUN interface is a Wintun adapter, which needs `wintun.dll`. The
+[guide](https://github.com/veiledproject/nethertun/blob/main/GUIDE.md#windows)
+says where to get it and how to ship it.
 
 - **In the program's own binary**, given to `nethertun::setup`. Nethertun
   writes it where only administrators may write, checks its hash before
