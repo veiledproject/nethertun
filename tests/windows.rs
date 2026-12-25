@@ -491,7 +491,7 @@ fn a_handed_wintun_makes_the_adapter() {
 #[ignore = "needs an administrator, and wintun.dll beside the test"]
 fn a_route_two_programs_hold_stays_until_both_let_go() {
     use nethertun::Route;
-    use std::io::{BufRead, BufReader};
+    use std::io::BufRead;
     if !as_admin() {
         return;
     }
@@ -507,7 +507,7 @@ fn a_route_two_programs_hold_stays_until_both_let_go() {
     if let Some(index) = std::env::var_os("NETHERTUN_SHARE") {
         // The other program: it adds the route, and removes it when told.
         let index: u32 = index.to_str().unwrap().parse().unwrap();
-        let mut told = BufReader::new(std::io::stdin()).lines();
+        let mut told = std::io::stdin().lock().lines();
         route::add(index, &route, None).unwrap();
         println!("shared: added");
         told.next();

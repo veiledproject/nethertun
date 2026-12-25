@@ -8,8 +8,9 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 RUN systemctl mask systemd-udev-trigger.service systemd-modules-load.service \
         console-getty.service getty@tty1.service
-# rust-toolchain.toml asks for these components. Without them, rustup tries
-# to download them on the first cargo call.
-RUN rustup component add clippy rustfmt
+# rust-toolchain.toml asks for this release and its components. Without them,
+# rustup tries to download them on the first cargo call.
+RUN rustup toolchain install 1.101.0 --profile minimal -c clippy,rustfmt \
+    && rustup default 1.101.0
 STOPSIGNAL SIGRTMIN+3
 CMD ["/sbin/init"]
