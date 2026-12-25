@@ -7,9 +7,12 @@
 use std::net::IpAddr;
 use std::time::{Duration, Instant};
 
-use nethertun::{Route, Tun, route, system};
+use nethertun::{Resolvers, Route, Tun, route, system};
 
-use super::{WAIT, another_app, comes_out, config, has_address, holds, prefix, settles, skip};
+use super::{
+    WAIT, a_query_comes, another_app, at, comes_out, config, has_address, holds, prefix, settles,
+    skip,
+};
 
 /// How long the user has for what a check asks.
 const USER: Duration = Duration::from_secs(120);
@@ -31,6 +34,10 @@ pub(crate) const ALL: &[(&str, fn())] = &[
     (
         "a_tunnel_the_system_takes_away_is_told",
         a_tunnel_the_system_takes_away_is_told,
+    ),
+    (
+        "a_tunnel_that_is_down_leaves_room_for_another",
+        a_tunnel_that_is_down_leaves_room_for_another,
     ),
 ];
 
@@ -256,4 +263,46 @@ fn a_tunnel_the_system_takes_away_is_told() {
     drop(tun);
     let next = Tun::create(&described).unwrap();
     assert!(takes(&next, "next"), "the next tunnel carries nothing");
+}
+
+/// Android switches the interface of a tunnel off when its user turns the
+/// VPN off or starts another: the app then makes a new tunnel, though it
+/// still holds the old one.
+fn a_tunnel_that_is_down_leaves_room_for_another() {
+    if !cfg!(target_os = "android") {
+        return skip("only an Android emulator's shell takes a tunnel away");
+    }
+    let described = |n| {
+        config("nt-n5")
+            .with_address(prefix(n, 5))
+            .with_route(Route::new(format!("10.{n}.0.0/16").parse().unwrap()))
+    };
+    let resolvers = |n| Resolvers::new([IpAddr::from(at(n, 53))]);
+    let up = |tun: &Tun| {
+        let all = system::interfaces().unwrap();
+        all.iter().any(|i| i.index == tun.index() && i.up)
+    };
+    for (step, n) in [("down", 63), ("take", 65)] {
+        let old = Tun::create(&described(n).with_resolvers(resolvers(n))).unwrap();
+        assert!(up(&old));
+        let e = Tun::create(&described(n + 1)).unwrap_err();
+        assert_eq!(e.kind(), nethertun::ErrorKind::NameInUse, "{e}");
+        another_app(&format!("DO {step} {}", old.name()));
+        if !settles(|| !up(&old)) {
+            return skip("the shell of this device takes no tunnel away");
+        }
+        let next = Tun::create(&described(n + 1)).unwrap();
+        // The old one cannot come back over it.
+        assert!(old.apply(&described(n + 2)).is_err(), "{step}");
+        // It keeps its set of resolvers until it drops, and takes nothing of
+        // the new one with it.
+        let asked = described(n + 1).with_resolvers(resolvers(n + 1));
+        let e = next.apply(&asked).unwrap_err();
+        assert_eq!(e.kind(), nethertun::ErrorKind::Refused, "{e}");
+        drop(old);
+        assert!(up(&next), "{step}");
+        assert!(has_address(next.index(), prefix(n + 1, 5)), "{step}");
+        next.apply(&asked).unwrap();
+        a_query_comes(&next, at(n + 1, 53), "next.nethertun.test");
+    }
 }

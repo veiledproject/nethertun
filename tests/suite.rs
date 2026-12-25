@@ -77,6 +77,12 @@ fn a_taken_name_is_refused_where_names_are_chosen() {
 
 #[test]
 #[ignore = "changes the machine"]
+fn an_app_holds_one_tunnel_at_a_time() {
+    scenarios::an_app_holds_one_tunnel_at_a_time();
+}
+
+#[test]
+#[ignore = "changes the machine"]
 fn routes_through_any_interface_are_the_programs() {
     scenarios::routes_through_any_interface_are_the_programs();
 }

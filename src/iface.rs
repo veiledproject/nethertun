@@ -535,12 +535,21 @@ fn mode_fits(kind: Kind, emulated: bool, mode: TapMode) -> bool {
     }
 }
 
-/// Fails where a route or the resolvers of `config` have a rival, for a
-/// tunnel the system hands an app: there the tunnel established takes the
-/// place of the app's tunnel before, which a refusal after would leave
-/// down.
-fn preflight(config: &Config) -> Result<()> {
+/// Fails where the app has an interface of `tunnel`, the one the system hands
+/// it, already, or where a route or the resolvers of `config` have a rival:
+/// there the tunnel established takes the place of one that went down, which
+/// a refusal after would leave with neither.
+#[cfg_attr(
+    not(any(target_os = "android", target_vendor = "apple")),
+    expect(unused_variables, reason = "only an app's system hands it a tunnel")
+)]
+fn preflight(config: &Config, tunnel: &crate::SystemTunnel) -> Result<()> {
     let name = &config.name;
+    // Before the rivals: a second interface is refused as that, not for a
+    // route the first one holds.
+    #[cfg(any(target_os = "android", target_vendor = "apple"))]
+    sys::check_free(tunnel)
+        .map_err(|e| Error::making(format!("making the interface {name}"), e))?;
     // No interface has this index: every route of the crate's is another's.
     let none = u32::MAX;
     for r in &config.routes {
@@ -1031,8 +1040,8 @@ impl Interface {
                 ),
             ));
         }
-        if system.is_some() {
-            preflight(config)?;
+        if let Some(tunnel) = &system {
+            preflight(config, tunnel)?;
         }
         let _pass = clean_for(config.tag, system.is_some())?;
         let (made_kind, what) = match (kind, emulate) {

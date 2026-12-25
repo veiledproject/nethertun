@@ -567,12 +567,16 @@ fn command(step: &str) -> Result<String, Box<dyn Error>> {
         "sleep" => format!(
             "dumpsys battery unplug; input keyevent 223; dumpsys deviceidle force-idle deep; sleep 20; {WAKE}"
         ),
-        other => match other.strip_prefix("take ") {
-            Some(name)
+        other => match other.split_once(' ') {
+            Some((how @ ("take" | "down"), name))
                 if (1..16).contains(&name.len())
                     && name.bytes().all(|b| b.is_ascii_alphanumeric()) =>
             {
-                format!("su 0 ip link delete {name}")
+                if how == "take" {
+                    format!("su 0 ip link delete {name}")
+                } else {
+                    format!("su 0 ip link set {name} down")
+                }
             }
             _ => {
                 return Err(
@@ -724,10 +728,13 @@ mod tests {
     fn a_step_is_one_the_runner_knows() {
         assert_eq!(command("wifi on").unwrap(), "svc wifi enable");
         assert_eq!(command("take tun0").unwrap(), "su 0 ip link delete tun0");
+        assert_eq!(command("down tun0").unwrap(), "su 0 ip link set tun0 down");
         for bad in [
             "",
             "reboot",
             "take ",
+            "down ",
+            "raise tun0",
             "take a;b",
             "take tun0 x",
             "take abcdefghijklmnop",

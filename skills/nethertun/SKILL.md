@@ -320,7 +320,8 @@ Decide by `Error::kind`, not by the message:
 - `PermissionDenied`: the program lacks the rights above, or an app did not call
   `setup`. Tell the user.
 - `NameInUse`: another interface has the name. Name yours after the
-  program, not `tun0`. In an Apple app: the provider has an interface already.
+  program, not `tun0`. In an app, on Android or Apple: it has its one tunnel
+  already. Change that one with `apply`, or close it first.
 - `Refused`: for a tag, another process that still runs holds it. For
   `protect`, the machine has no other default route now: wait for one.
 - `Unsupported`: this system cannot do it. Leave the part out and tell

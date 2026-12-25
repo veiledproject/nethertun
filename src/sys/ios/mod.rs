@@ -116,6 +116,8 @@ pub(crate) fn cleanup(_tag: u8) -> io::Result<()> {
     Ok(())
 }
 
+pub(crate) use super::apple::check_free;
+
 /// Fails for a route in reserve of `config` that a packet tunnel's settings
 /// could not hold, before a change is made.
 pub(crate) fn check_tunnel(config: &crate::Config) -> io::Result<()> {

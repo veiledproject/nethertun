@@ -913,6 +913,9 @@ fn main() {
   `VpnService.prepare` returns, and create the interface once it returns
   none. `Tun::create` fails with `PermissionDenied` until then, and once
   the user takes the permission back.
+- **One tunnel.** An app holds one at a time, and a second fails with
+  `NameInUse` while the first carries on. Change it with `apply`, or close it
+  first.
 - **Changes.** An `apply` that changes the tunnel's settings, such as its
   addresses, routes or MTU, makes another interface beneath the same
   device. Read `Tun::name` and `Tun::index` again after it, and replace

@@ -8,6 +8,17 @@ in a way that breaks code raises the minor version (0.1 to 0.2), and a
 patch release (0.1.0 to 0.1.1) breaks nothing. Raising the oldest
 supported Rust is not counted as breaking.
 
+## [Unreleased]
+
+### Changed
+
+- On Android, a second `Tun::create` fails with `NameInUse` while the app's
+  first tunnel is up, as in an Apple packet tunnel. It took the first one down.
+  To replace a tunnel, change it with `apply`, or close it first.
+- A second interface in an app's tunnel fails with `NameInUse` on Apple
+  platforms too where its routes or DNS servers are those of the first. It
+  failed with `Refused`.
+
 ## [0.1.4] - 2026-12-24
 
 Nethertun works in an app's Network Extension on macOS, inside its sandbox.

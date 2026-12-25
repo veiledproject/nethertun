@@ -35,9 +35,10 @@ impl Tap {
     /// - [`crate::ErrorKind::InvalidInput`] where the description is wrong;
     /// - [`crate::ErrorKind::PermissionDenied`] where the process may not make
     ///   interfaces;
-    /// - [`crate::ErrorKind::NameInUse`] where the name is taken, or an app's
-    ///   packet tunnel provider holds an interface already: change that one
-    ///   with [`crate::Tun::apply`], or close it first;
+    /// - [`crate::ErrorKind::NameInUse`] where the name is taken, or the
+    ///   app's one tunnel is an interface already, on Android and in an Apple
+    ///   packet tunnel: change that one with [`crate::Tun::apply`], or close it
+    ///   first;
     /// - [`crate::ErrorKind::Mismatch`] where the system does not hold a setting
     ///   afterwards;
     /// - [`crate::ErrorKind::Unsupported`] where the description asks what

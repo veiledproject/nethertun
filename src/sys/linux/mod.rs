@@ -357,6 +357,35 @@ pub(crate) fn name_index_through(
     file: &File,
     lookup: Option<&OwnedFd>,
 ) -> io::Result<(String, u32)> {
+    let name = raw_name(file.as_raw_fd())?;
+    // A failed lookup is an error, never index 0, which would move what
+    // the crate keeps of the interface to no interface.
+    let index = match lookup {
+        Some(socket) => index_through(socket, name)?,
+        None => index_of(name)?,
+    };
+    Ok((text(&name), index))
+}
+
+/// Returns the name of the interface of the TUN device `fd`, or `None` where
+/// the system took the interface away, or the number is closed or another
+/// file's.
+#[cfg(target_os = "android")]
+pub(crate) fn tun_name(fd: std::os::fd::RawFd) -> Option<String> {
+    raw_name(fd).ok().map(|name| text(&name))
+}
+
+/// Returns a name the kernel wrote, up to the zero that ends it.
+#[cfg(target_os = "android")]
+fn text(name: &[u8; 16]) -> String {
+    let end = name.iter().position(|b| *b == 0).unwrap_or(16);
+    String::from_utf8_lossy(&name[..end]).into_owned()
+}
+
+/// Reads the name of the interface of the TUN device `fd`, and fails where
+/// the number is no such device's.
+#[cfg(target_os = "android")]
+fn raw_name(fd: std::os::fd::RawFd) -> io::Result<[u8; 16]> {
     let mut req = IfReq {
         name: [0; 16],
         flags: 0,
@@ -364,21 +393,12 @@ pub(crate) fn name_index_through(
     };
     let ptr: *mut c_void = (&raw mut req).cast();
     // SAFETY: `TUNGETIFF` writes one `struct ifreq` at the pointer it is
-    // given; `req` is a live, writable `IfReq` with the kernel's layout.
-    if unsafe { ioctl(file.as_raw_fd(), TUNGETIFF, ptr) } < 0 {
+    // given; `req` is a live, writable `IfReq` with the kernel's layout. The
+    // kernel refuses a number that is closed or another kind of file's.
+    if unsafe { ioctl(fd, TUNGETIFF, ptr) } < 0 {
         return Err(io::Error::last_os_error());
     }
-    let end = req.name.iter().position(|b| *b == 0).unwrap_or(16);
-    // A failed lookup is an error, never index 0, which would move what
-    // the crate keeps of the interface to no interface.
-    let index = match lookup {
-        Some(socket) => index_through(socket, req.name)?,
-        None => index_of(req.name)?,
-    };
-    Ok((
-        String::from_utf8_lossy(&req.name[..end]).into_owned(),
-        index,
-    ))
+    Ok(req.name)
 }
 
 /// Fails for a route in reserve of `config` that the tunnel the system
@@ -396,6 +416,13 @@ pub(crate) fn check_tunnel(config: &crate::Config) -> io::Result<()> {
         ));
     }
     android::check_reserve(&config.routes)
+}
+
+/// Fails with [`io::ErrorKind::AlreadyExists`] where the tunnel the system
+/// handed the app is an interface already.
+#[cfg(target_os = "android")]
+pub(crate) fn check_free(_: &crate::SystemTunnel) -> io::Result<()> {
+    android::check_free()
 }
 
 /// Wintun is Windows' alone; elsewhere a library handed over is not

@@ -497,9 +497,10 @@ pub(crate) fn check_reserve(routes: &[Route]) -> io::Result<()> {
     Ok(())
 }
 
-/// Only the last VPN established may renew itself. An expiring route
-/// on an earlier tunnel must not bring that tunnel back over its successor.
-/// The device keeps its descriptor number across a renewal.
+/// The descriptor of the app's tunnel, which alone may renew itself: a tunnel
+/// the system took down must not come back over the one after it. The device
+/// keeps its descriptor number across a renewal. A tunnel that went without
+/// [`Tunnel::close`] leaves its number here, so [`taken`] asks the system.
 static ACTIVE: Mutex<Option<RawFd>> = Mutex::new(None);
 
 /// How many times a tunnel established anew was put in its device's place.
@@ -536,10 +537,39 @@ pub(crate) fn renewed_since(before: &mut u64, end: Option<Instant>) -> Option<bo
     Some(std::mem::replace(before, now) != now)
 }
 
+/// Fails with [`io::ErrorKind::AlreadyExists`] where the app's tunnel is an
+/// interface already: the system would take it down for another.
+pub(crate) fn check_free() -> io::Result<()> {
+    let active = ACTIVE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    taken(*active)
+}
+
+/// Does what [`check_free`] says for the tunnel `active`, whose hold the
+/// caller keeps. One the system took down, for another VPN or because its
+/// user turned it off, is in nobody's way: Android leaves the interface of
+/// such a tunnel switched off until its descriptor closes.
+fn taken(active: Option<RawFd>) -> io::Result<()> {
+    let Some(name) = active.and_then(super::tun_name) else {
+        return Ok(());
+    };
+    if crate::sys::system_interfaces()?
+        .iter()
+        .any(|i| i.name == name && i.up)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            format!("the app's tunnel is the interface {name} already"),
+        ));
+    }
+    Ok(())
+}
+
 /// Builds a `VpnService.Builder` of `service` from `settings`, establishes
-/// the app's first tunnel, and returns its descriptor, which the caller
-/// owns. Where the system does not route into it in time, the tunnel is
-/// closed: there is none it took the place of.
+/// the app's tunnel where it has none, and returns its descriptor, which the
+/// caller owns. Where the system does not route into it in time, the tunnel
+/// is closed.
 pub(crate) fn establish(
     vm: usize,
     service: usize,
@@ -549,6 +579,7 @@ pub(crate) fn establish(
     let mut active = ACTIVE
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    taken(*active)?;
     let before = left_behind(vm, service)?;
     let replaced = AtomicBool::new(false);
     let result = begin(vm, service, name, settings, &replaced);
@@ -1074,7 +1105,16 @@ impl Tunnel {
             .established
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        self.closed.store(true, Ordering::Release);
+        if self.closed.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        // The app may have another tunnel from here on.
+        let mut active = ACTIVE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if *active == Some(self.fd) {
+            *active = None;
+        }
     }
 
     fn settings(&self) -> io::Result<MutexGuard<'_, Settings>> {

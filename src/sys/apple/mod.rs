@@ -267,6 +267,26 @@ fn provider_of(system: &SystemTunnel) -> usize {
     }
 }
 
+/// Fails where `claimed` holds `provider`, whose tunnel is a device then.
+fn unclaimed(claimed: &[usize], provider: usize) -> io::Result<()> {
+    if claimed.contains(&provider) {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "the packet tunnel provider's tunnel is an interface already",
+        ));
+    }
+    Ok(())
+}
+
+/// Fails with [`io::ErrorKind::AlreadyExists`] where the tunnel the system
+/// handed the app is an interface already.
+pub(crate) fn check_free(system: &SystemTunnel) -> io::Result<()> {
+    let claimed = CLAIMED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    unclaimed(&claimed, provider_of(system))
+}
+
 impl Claim {
     /// Takes the tunnel of the provider of `system`, which no device may
     /// hold already.
@@ -283,12 +303,7 @@ impl Claim {
         let mut claimed = CLAIMED
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if claimed.contains(&provider) {
-            return Err(io::Error::new(
-                io::ErrorKind::AlreadyExists,
-                "the packet tunnel provider's tunnel is an interface already",
-            ));
-        }
+        unclaimed(&claimed, provider)?;
         claimed.push(provider);
         Ok(Claim(system.clone()))
     }
@@ -557,8 +572,13 @@ mod tests {
             Claim::take(&system(0x5eed)).unwrap_err().kind(),
             io::ErrorKind::AlreadyExists
         );
+        assert_eq!(
+            check_free(&system(0x5eed)).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
         let other = Claim::take(&system(0x5eee)).unwrap();
         drop(first);
+        check_free(&system(0x5eed)).unwrap();
         let again = Claim::take(&system(0x5eed)).unwrap();
         drop((again, other));
         assert_eq!(

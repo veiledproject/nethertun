@@ -1022,10 +1022,14 @@ tunnel. `Tun::create` returns once:
   to route into the new tunnel, and fail with `TimedOut` where it does
   not. The tunnel of a run that was killed goes a moment after its
   process, and `Tun::create` waits up to 5 s for that too.
-- **Two tunnels.** Once another tunnel replaces it, the old tunnel
-  cannot renew itself. Drop the old tunnel before giving the new one
-  resolvers. While the old one holds resolvers, giving the new one a set
-  fails with `Refused`, even if the sets have different preferences.
+- **One tunnel.** A process holds one at a time, and another fails with
+  `NameInUse`, before anything changes.
+- **A tunnel taken down.** Android takes the tunnel down when the user turns
+  the VPN off or starts another app's, or when another process of the app makes
+  one. It cannot come back: `apply` fails, and `Tun::create` makes a new one.
+  Drop the old one first: until then it holds its routes and DNS servers. The
+  same route for the new tunnel fails with `Refused`, and so do DNS servers for
+  the same names, whatever their preference.
 
 ## Limitations
 
@@ -1046,8 +1050,6 @@ conditions above:
 - **Reserve routes in an app's tunnel.** An unscoped route cannot wait in reserve
   to the network of an address of the tunnel, unless
   `Config::with_network_preference` gives the networks that preference.
-- **Two Android tunnels.** One that asks for resolvers while another
-  holds a set is refused before the other is taken down.
 - **A device handed on.** On Linux, a description changed after its
   device's descriptor was handed to another process reaches that process
   only through the system: routes from advertisements taken from then on

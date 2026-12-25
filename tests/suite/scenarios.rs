@@ -1254,7 +1254,7 @@ pub(crate) fn a_taken_name_is_refused_where_names_are_chosen() {
         return;
     }
     if handed() {
-        skip("an app holds one tunnel at a time");
+        skip("an app holds one tunnel at a time, whatever its name");
         return;
     }
     let first = Tun::create(&config("nt-s7")).unwrap();
@@ -1268,6 +1268,58 @@ pub(crate) fn a_taken_name_is_refused_where_names_are_chosen() {
             assert_ne!(second.name(), first.name());
         }
     }
+}
+
+/// An app that makes a second tunnel, as one whose service starts twice does,
+/// keeps the first: it is neither taken down nor changed.
+pub(crate) fn an_app_holds_one_tunnel_at_a_time() {
+    if !may_change() {
+        return;
+    }
+    if !handed() {
+        skip("a program outside an app's tunnel makes as many interfaces as it asks for");
+        return;
+    }
+    let described = config("nt-s82")
+        .with_address(prefix(82, 5))
+        .with_route("10.82.0.0/16".parse().unwrap())
+        .with_resolvers(Resolvers::new([ip(at(82, 53))]));
+    let other = config("nt-s83").with_address(prefix(83, 5));
+    let first = Tun::create(&described).unwrap();
+    let was = (first.index(), first.name());
+    let socket = bound(SocketAddr::from((at(82, 5), 4000)));
+    into_tunnel(&socket, first.index());
+    // The same description again, another one, and as a TAP interface.
+    let refused = [
+        Tun::create(&described).map(drop),
+        Tun::create(&other).map(drop),
+        Tap::create(&other.clone().with_tap_mode(TapMode::Emulated)).map(drop),
+    ];
+    for r in refused {
+        let e = r.unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::NameInUse, "{e}");
+    }
+    assert_eq!((first.index(), first.name()), was);
+    assert_eq!(first.config(), described);
+    assert!(holds(first.index(), "10.82.0.0/16"));
+    socket.send_to(b"the first", (ip(at(82, 9)), 5000)).unwrap();
+    assert!(comes_out(&first, b"the first"), "it carries nothing");
+    let changed = described
+        .clone()
+        .with_route("10.83.0.0/16".parse().unwrap());
+    first.apply(&changed).unwrap();
+    assert!(holds(first.index(), "10.83.0.0/16"));
+    // One it changed is the app's tunnel still.
+    let e = Tun::create(&other).unwrap_err();
+    assert_eq!(e.kind(), ErrorKind::NameInUse, "{e}");
+    // Once it is closed, the app makes another, and dropping the first then
+    // touches nothing of it.
+    first.close().unwrap();
+    let next = Tun::create(&other).unwrap();
+    drop(first);
+    assert!(has_address(next.index(), prefix(83, 5)));
+    let e = Tun::create(&described).unwrap_err();
+    assert_eq!(e.kind(), ErrorKind::NameInUse, "{e}");
 }
 
 pub(crate) fn routes_through_any_interface_are_the_programs() {
@@ -3354,28 +3406,7 @@ pub(crate) fn resolvers_for_the_same_names_keep_one_order_everywhere() {
     }
     let every = |n: u8| Resolvers::new([ip(at(n, 53))]);
     if handed() {
-        if cfg!(target_os = "android") {
-            let a = Tun::create(
-                &config("nt-s38")
-                    .with_address(prefix(38, 5))
-                    .with_resolvers(every(38).preferred()),
-            )
-            .unwrap();
-            let bare = config("nt-s39").with_address(prefix(39, 5));
-            let next = bare.clone().with_resolvers(every(39));
-            let e = Tun::create(&next).unwrap_err();
-            assert_eq!(e.kind(), ErrorKind::Refused, "{e}");
-            let b = Tun::create(&bare).unwrap();
-            assert!(a.apply(&a.config()).is_err());
-            let e = b.apply(&next).unwrap_err();
-            assert_eq!(e.kind(), ErrorKind::Refused, "{e}");
-            drop(a);
-            b.apply(&next).unwrap();
-            a_query_comes(&b, at(39, 53), "next.nethertun.test");
-            skip_part("Android cannot ask two VPNs in turn");
-        } else {
-            skip("an app holds one tunnel, whose resolvers are its own");
-        }
+        skip("an app holds one tunnel, whose resolvers are its own");
         return;
     }
     let a = config("nt-s38")
@@ -4303,6 +4334,10 @@ pub(crate) const ALL: &[(&str, fn())] = &[
     (
         "a_taken_name_is_refused_where_names_are_chosen",
         a_taken_name_is_refused_where_names_are_chosen,
+    ),
+    (
+        "an_app_holds_one_tunnel_at_a_time",
+        an_app_holds_one_tunnel_at_a_time,
     ),
     (
         "routes_through_any_interface_are_the_programs",
