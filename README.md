@@ -363,6 +363,7 @@ The [reference](REFERENCE.md) describes each platform in full.
 - Nethertun builds for 64-bit systems alone.
 - On Android, an IP version the description gives no address or route goes
   around the tunnel.
+- An app holds one tunnel at a time, on Android and Apple's systems.
 - When `apply` changes a route, the interface has no route there for a
   moment.
 - An emulated TAP interface carries IPv4 and IPv6 alone, and cannot join a

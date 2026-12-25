@@ -617,7 +617,7 @@ order:
 
 A route in reserve keeps a way ready. Run `cargo run --example failover`
 for a preferred route through one tunnel and a route in reserve through
-another.
+another. It takes a desktop system, since an app holds one tunnel.
 
 ### The interface's own networks
 

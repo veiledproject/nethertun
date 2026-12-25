@@ -8,16 +8,23 @@ in a way that breaks code raises the minor version (0.1 to 0.2), and a
 patch release (0.1.0 to 0.1.1) breaks nothing. Raising the oldest
 supported Rust is not counted as breaking.
 
-## [Unreleased]
+## [0.2.0] - 2026-12-26
+
+An app holds one tunnel at a time on Android, as it does on Apple platforms.
+
+### Added
+
+- The guide says how to ship a program with the Windows drivers: where to get
+  Wintun and `tap-windows6`, where each file goes, and what each licence asks.
 
 ### Changed
 
-- On Android, a second `Tun::create` fails with `NameInUse` while the app's
-  first tunnel is up, as in an Apple packet tunnel. It took the first one down.
-  To replace a tunnel, change it with `apply`, or close it first.
-- A second interface in an app's tunnel fails with `NameInUse` on Apple
-  platforms too where its routes or DNS servers are those of the first. It
-  failed with `Refused`.
+- **Breaking, on Android:** a second `Tun::create` or `Tap::create` fails with
+  `NameInUse` while the app's first tunnel is up, and the first carries on.
+  Before, the second took the first one down. To replace a tunnel, change it with
+  `apply`, or close it first.
+- In an Apple packet tunnel, a second interface with a route or DNS servers of
+  the first fails with `NameInUse` too, where it failed with `Refused`.
 
 ## [0.1.4] - 2026-12-24
 
