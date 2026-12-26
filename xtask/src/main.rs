@@ -52,6 +52,20 @@ use std::process::{Command, ExitCode};
 /// The image of the Linux checks, built from `xtask/linux`.
 const LINUX_IMAGE: &str = "nethertun-linux";
 
+/// How cargo builds in every container: in its volume, with no network, and
+/// without the debug data and incremental state that take most of a volume's
+/// room. A panic still names its line.
+const BUILD: [&str; 8] = [
+    "-e",
+    "CARGO_TARGET_DIR=/target",
+    "-e",
+    "CARGO_NET_OFFLINE=true",
+    "-e",
+    "CARGO_INCREMENTAL=0",
+    "-e",
+    "CARGO_PROFILE_DEV_DEBUG=0",
+];
+
 /// The image of the resolver test, built from `xtask/systemd`.
 const SYSTEMD_IMAGE: &str = "nethertun-systemd";
 
@@ -354,12 +368,7 @@ fn linux(root: &Path) -> Result<bool, Box<dyn Error>> {
         .args(["--sysctl", "net.ipv6.conf.default.disable_ipv6=0"])
         .args(["-v", &format!("{}:/src:ro", root.display())])
         .args(["-v", &format!("{}:/target", volume())])
-        .args([
-            "-e",
-            "CARGO_TARGET_DIR=/target",
-            "-e",
-            "CARGO_NET_OFFLINE=true",
-        ])
+        .args(BUILD)
         .args(["-e", "NETHERTUN_CONTAINER=1"])
         .args(["-w", "/src", LINUX_IMAGE, "sh", "-c", script])
         .status()?;
@@ -374,12 +383,7 @@ fn ordinary(root: &Path) -> Result<bool, Box<dyn Error>> {
         .args(["--cap-add", "NET_ADMIN", "--device", "/dev/net/tun"])
         .args(["-v", &format!("{}:/src:ro", root.display())])
         .args(["-v", &format!("{}:/target", volume())])
-        .args([
-            "-e",
-            "CARGO_TARGET_DIR=/target",
-            "-e",
-            "CARGO_NET_OFFLINE=true",
-        ])
+        .args(BUILD)
         .args(["-e", "NETHERTUN_READ_ONLY_SETTINGS=1"])
         .args(["-w", "/src", LINUX_IMAGE])
         .args(["cargo", "test", "--locked", "--test", "linux", "--"])
@@ -415,12 +419,7 @@ fn resolved(root: &Path) -> Result<bool, Box<dyn Error>> {
         .args(["--tmpfs", "/run", "--tmpfs", "/run/lock"])
         .args(["-v", &format!("{}:/src:ro", root.display())])
         .args(["-v", &format!("{}:/target", volume())])
-        .args([
-            "-e",
-            "CARGO_TARGET_DIR=/target",
-            "-e",
-            "CARGO_NET_OFFLINE=true",
-        ])
+        .args(BUILD)
         .arg(SYSTEMD_IMAGE)
         .stdout(std::process::Stdio::null())
         .status()?;
@@ -495,12 +494,7 @@ fn mingw(root: &Path) -> Result<bool, Box<dyn Error>> {
         .args(["run", "--rm", "--init", "--network", "none"])
         .args(["-v", &format!("{}:/src:ro", root.display())])
         .args(["-v", "nethertun-mingw-target:/target"])
-        .args([
-            "-e",
-            "CARGO_TARGET_DIR=/target",
-            "-e",
-            "CARGO_NET_OFFLINE=true",
-        ])
+        .args(BUILD)
         .args(["-w", "/src", MINGW_IMAGE, "sh", "-c", script])
         .status()?;
     Ok(status.success())
