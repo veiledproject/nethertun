@@ -559,8 +559,8 @@ impl std::fmt::Debug for Tap {
     }
 }
 
-/// Opens the device of the adapter whose GUID is `id`, sets it connected,
-/// and returns it with the adapter's LUID, name and MAC.
+/// Opens the device of the adapter whose GUID is `id`, and returns it with
+/// the adapter's LUID, name and MAC. The adapter is not connected yet.
 fn open_device(id: &str) -> io::Result<(OvFile, u64, String, [u8; 6])> {
     let g = guid(id).ok_or_else(|| io::Error::other("an adapter's GUID could not be read"))?;
     let path = wide(&format!(r"\\.\Global\{id}.tap"));
@@ -592,7 +592,6 @@ fn open_device(id: &str) -> io::Result<(OvFile, u64, String, [u8; 6])> {
         let alias = alias_of(luid).unwrap_or_else(|| id.to_string());
         let mut mac = [0u8; 6];
         control(handle, IOCTL_GET_MAC, &[], &mut mac)?;
-        control(handle, IOCTL_SET_MEDIA_STATUS, &1u32.to_le_bytes(), &mut [])?;
         Ok((luid, alias, mac))
     })();
     let (luid, alias, mac) = match opened {
@@ -605,6 +604,16 @@ fn open_device(id: &str) -> io::Result<(OvFile, u64, String, [u8; 6])> {
     };
     // The file closes the handle where it fails.
     OvFile::new(handle, true).map(|io| (io, luid, alias, mac))
+}
+
+/// Sets the adapter of `io` connected.
+fn connect(io: &OvFile) -> io::Result<()> {
+    control(
+        io.handle(),
+        IOCTL_SET_MEDIA_STATUS,
+        &1u32.to_le_bytes(),
+        &mut [],
+    )
 }
 
 /// Opens the device of adapter `id` once the driver answers on it, waiting
@@ -656,8 +665,12 @@ impl Tap {
     /// Opens the adapter the crate just made, once the driver has made its
     /// device, and gives it `name`.
     fn open_made(id: &str, name: &str) -> io::Result<Tap> {
-        let mut tap = Tap::of(id.to_string(), open_device_settled(id)?);
-        rename(&tap.alias, name)?;
+        let (io, luid, alias, mac) = open_device_settled(id)?;
+        // Before the adapter connects: Windows then names the network after
+        // it, for good.
+        rename(&alias, name)?;
+        connect(&io)?;
+        let mut tap = Tap::of(id.to_string(), (io, luid, alias, mac));
         let now = alias_of(tap.luid);
         if now.as_deref() != Some(name) {
             return Err(io::Error::other(format!(
@@ -724,7 +737,10 @@ impl Tap {
                     let since = *since;
                     state.slot = Slot::Restarting;
                     drop(state);
-                    let opened = open_device(&self.id);
+                    let opened = open_device(&self.id).and_then(|opened| {
+                        connect(&opened.0)?;
+                        Ok(opened)
+                    });
                     state = self.state();
                     let back = opened.is_ok();
                     state.slot = match opened {
@@ -1097,7 +1113,10 @@ impl Tap {
         let restarted = restart_within(&self.id, mac, &asked);
         // The device is opened again whatever the restart did, so that the
         // program keeps one.
-        let opened = open_device_settled(&self.id);
+        let opened = open_device_settled(&self.id).and_then(|opened| {
+            connect(&opened.0)?;
+            Ok(opened)
+        });
         let mut state = self.state();
         let result = match opened {
             Ok((io, _, _, now)) => {

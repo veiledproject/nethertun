@@ -2026,3 +2026,63 @@ fn forwarding_is_put_back_for_the_versions_changed() {
     system::set_forwarding(before, Some(tag)).unwrap();
     assert!(!ledger_of(224).contains("forwarding"));
 }
+
+#[test]
+#[ignore = "needs an administrator, and wintun.dll beside the test"]
+fn the_network_has_the_name_of_the_interface() {
+    /// Removes what Windows keeps of the networks named here, since it
+    /// would keep one for every run.
+    struct Forget(Vec<String>);
+    impl Drop for Forget {
+        fn drop(&mut self) {
+            for name in &self.0 {
+                let _ = powershell()
+                    .args(["-NoProfile", "-NonInteractive", "-Command"])
+                    .arg(format!(
+                        "$list = 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\NetworkList'; \
+                         Get-ChildItem \"$list\\Profiles\" | \
+                         Where-Object {{ $_.GetValue('ProfileName') -eq '{name}' }} | \
+                         ForEach-Object {{ $id = $_.PSChildName; \
+                         Get-ChildItem \"$list\\Signatures\\Unmanaged\" | \
+                         Where-Object {{ $_.GetValue('ProfileGuid') -eq $id }} | Remove-Item; \
+                         $_ | Remove-Item }}"
+                    ))
+                    .status();
+            }
+        }
+    }
+    /// Returns the name of the network of interface `index`: `name` once it
+    /// is that, or what Windows says in the end. It takes a minute to
+    /// identify the network of a TAP, whose name says so until then.
+    fn network(index: u32, name: &str) -> String {
+        let end = Instant::now() + Duration::from_secs(120);
+        loop {
+            let said = outside_says(&format!(
+                "Get-NetConnectionProfile -InterfaceIndex {index} \
+                 -ErrorAction SilentlyContinue | ForEach-Object {{ $_.Name }}; exit 0"
+            ));
+            if said == name || Instant::now() > end {
+                return said;
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    }
+    if !as_admin() {
+        return;
+    }
+    // Names of this run's own: Windows keeps the name it first gave.
+    let id = std::process::id();
+    let (tun_name, tap_name) = (format!("nt-u{id}"), format!("nt-a{id}"));
+    let _forget = Forget(vec![tun_name.clone(), tap_name.clone()]);
+    let address = |a: &str| a.parse::<nethertun::Prefix>().unwrap();
+    let tun = Tun::create(&Config::new(&tun_name).with_address(address("100.98.7.1/24"))).unwrap();
+    assert_eq!(network(tun.index(), &tun_name), tun_name);
+    drop(tun);
+    if native_tap() {
+        let config = Config::new(&tap_name)
+            .with_tap_mode(TapMode::Native)
+            .with_address(address("100.98.8.1/24"));
+        let tap = Tap::create(&config).unwrap();
+        assert_eq!(network(tap.index(), &tap_name), tap_name);
+    }
+}

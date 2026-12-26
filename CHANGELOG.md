@@ -8,6 +8,16 @@ in a way that breaks code raises the minor version (0.1 to 0.2), and a
 patch release (0.1.0 to 0.1.1) breaks nothing. Raising the oldest
 supported Rust is not counted as breaking.
 
+## [Unreleased]
+
+### Fixed
+
+- On Windows, the network of a new interface has the interface's name in the
+  settings and the network list. It had a name such as `nethertun-new-1a2b-0`
+  over Wintun, and `Local Area Connection 12` as a native TAP. Windows takes an
+  interface over Wintun for a new network once, and forgets whether it was set as
+  public or private.
+
 ## [0.2.0] - 2026-12-26
 
 An app holds one tunnel at a time on Android, as it does on Apple platforms.

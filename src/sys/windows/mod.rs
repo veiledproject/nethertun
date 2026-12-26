@@ -294,13 +294,17 @@ fn load_failed(e: io::Error) -> io::Error {
 
 /// Returns a GUID made from `name`, the same for the same name: FNV-1a
 /// over the name, twice, with the version and variant bits of a GUID set.
+///
+/// Windows keeps the name it first gave the network of a GUID. The second
+/// seed is the crate's own, and another one gives every adapter a GUID, and
+/// so a network, that Windows has not seen.
 fn guid_of(name: &str) -> Guid {
     let fnv = |seed: u64| {
         name.bytes().fold(seed, |h, b| {
             (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
         })
     };
-    let (a, b) = (fnv(0xcbf2_9ce4_8422_2325), fnv(0x6c62_272e_07bb_0142));
+    let (a, b) = (fnv(0xcbf2_9ce4_8422_2325), fnv(0x6e65_7468_6572_7402));
     let a = a.to_be_bytes();
     let mut data4 = b.to_be_bytes();
     data4[0] = (data4[0] & 0x3f) | 0x80;
@@ -554,7 +558,7 @@ fn again_while_not_found<T>(mut make: impl FnMut() -> io::Result<T>) -> io::Resu
     make()
 }
 
-/// Makes a Wintun adapter named `name`, with a session started on it, and
+/// Makes a Wintun adapter named `name`, then starts a session on it, and
 /// returns its device and its index.
 ///
 /// Wintun gives an adapter the name asked for by taking it from any
@@ -580,17 +584,11 @@ fn make_wintun(name: &str, guid: &Guid) -> io::Result<(WintunDevice, u32)> {
     // SAFETY: `adapter` is the adapter just created, and `luid` a live
     // place for its LUID.
     unsafe { (wintun.adapter_luid)(adapter, &raw mut luid) };
-    // SAFETY: `adapter` is the adapter just created, and the ring's size is
-    // within Wintun's bounds.
-    let session = unsafe { (wintun.start_session)(adapter, RING) };
     let fail = |e: io::Error| {
         // SAFETY: the adapter was created above, and is closed once.
         unsafe { wintun.close(adapter) };
         Err(e)
     };
-    if session.is_null() {
-        return fail(last_error());
-    }
     let named = iphlp::index_of(luid).and_then(|index| {
         tap::rename(&private, name).map_err(|e| {
             if iphlp::luid_of_alias(name).is_some_and(|l| l != luid) {
@@ -614,12 +612,16 @@ fn make_wintun(name: &str, guid: &Guid) -> io::Result<(WintunDevice, u32)> {
     });
     let index = match named {
         Ok(i) => i,
-        Err(e) => {
-            // SAFETY: the session was started above, and is ended once.
-            unsafe { (wintun.end_session)(session) };
-            return fail(e);
-        }
+        Err(e) => return fail(e),
     };
+    // Started once the adapter has its name: the session connects the
+    // adapter, and Windows then names the network after it, for good.
+    // SAFETY: `adapter` is the adapter just created, and the ring's size is
+    // within Wintun's bounds.
+    let session = unsafe { (wintun.start_session)(adapter, RING) };
+    if session.is_null() {
+        return fail(last_error());
+    }
     if let Ok(mut l) = LUIDS.lock() {
         l.push((index, luid, None));
     }
