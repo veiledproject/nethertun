@@ -1,5 +1,8 @@
 //! The repository's checks, run as `cargo xtask <command>`:
 //!
+//! - `quick` checks the formatting, runs clippy and the unit tests, in
+//!   seconds, for use between two edits; `quick <area>` runs only the unit
+//!   tests with that in their names, or lints for the system it names;
 //! - `ci` checks the formatting, runs clippy with every warning denied,
 //!   for this system and for every target of [`TARGETS`] and [`NEWER`], and for the
 //!   libraries of the apps of `tests/android` and `tests/ios`, runs the tests,
@@ -17,6 +20,8 @@
 //!   interfaces and has no network; then the resolver, network namespace
 //!   and service tests and the test of the README's table again in a
 //!   container whose first process is systemd, with systemd-resolved;
+//!   `linux <test>` runs only the tests with that in their names, in the
+//!   first container;
 //! - `android` runs the unit tests and the suite on the Android device or
 //!   emulator `adb` reaches, then the suite again inside the VPN app of
 //!   `tests/android`, with the tunnel the system makes for it, and there
@@ -39,6 +44,7 @@
 mod android;
 mod ios;
 mod macos;
+mod quick;
 mod records;
 mod release;
 #[cfg(test)]
@@ -106,12 +112,16 @@ const APPS: [(&str, &str); 3] = [
 fn main() -> ExitCode {
     let command = std::env::args().nth(1);
     let result = match command.as_deref() {
+        Some("quick") => quick::run(&root(), std::env::args().nth(2).as_deref()),
         Some("ci") => ci(
             &root(),
             std::env::args().nth(2).as_deref() == Some("--host"),
         ),
         Some("targets") => targets(&root()),
-        Some("linux") => linux(&root()),
+        Some("linux") => match std::env::args().nth(2) {
+            Some(test) => linux_only(&root(), &test),
+            None => linux(&root()),
+        },
         Some("mingw") => mingw(&root()),
         Some("android") => android::run(&root()),
         Some("ios") => ios::run(&root(), &std::env::args().skip(2).collect::<Vec<_>>()),
@@ -124,9 +134,10 @@ fn main() -> ExitCode {
             eprintln!(
                 "usage: cargo xtask <command>\n\n\
                  commands:\n  \
+                 quick   Check the formatting, lints and unit tests, or those of one area, in seconds\n  \
                  ci      Check the formatting, lints, tests, documentation and oldest Rust\n  \
                  targets Install the oldest Rust and the targets that ci checks\n  \
-                 linux   Lint and test on Linux, real interfaces included, in a container\n  \
+                 linux   Lint and test on Linux, real interfaces included, in a container, or one test by its name\n  \
                  mingw   Build and link the tests for Windows in a container\n  \
                  android Test on an Android device or emulator, in a VPN app too\n  \
                  ios     Test on an iPhone, in a VPN app; --build builds the app alone\n  \
@@ -336,14 +347,44 @@ fn ci(root: &Path, host: bool) -> Result<bool, Box<dyn Error>> {
     Ok(ok)
 }
 
+/// Fails unless `name` can be a part of a test's name: letters, digits, `_`
+/// and `:`.
+fn test_name(name: &str) -> Result<(), Box<dyn Error>> {
+    let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | ':');
+    if name.is_empty() || !name.chars().all(plain) {
+        return Err(format!("`{name}` is no part of a test's name").into());
+    }
+    Ok(())
+}
+
 /// Runs clippy and every test, the ignored ones against real interfaces
-/// included, in a Linux container of the image in `xtask/linux`: with the
-/// right to make interfaces (`NET_ADMIN` and `/dev/net/tun`), no network,
-/// the checkout mounted read-only, and the build in a Docker volume of its
-/// own. `NETHERTUN_CONTAINER` tells the tests that change the machine
-/// that they run where they may. They run one at a time, since several
-/// change the default routes that others read.
+/// included, in the container of [`in_linux`], then the tests that need one
+/// of the other two containers.
 fn linux(root: &Path) -> Result<bool, Box<dyn Error>> {
+    let script = "cargo clippy --lib --tests --examples --locked -- --deny warnings \
+        && cargo test --lib --tests --locked -- --include-ignored --test-threads=1 \
+        && sh xtask/linux/examples.sh";
+    Ok(in_linux(root, &["sh", "-c", script])? && ordinary(root)? && resolved(root)?)
+}
+
+/// Runs the tests with `test` in their names in the container of
+/// [`in_linux`], and fails where there is none. What needs one of the other
+/// containers skips itself, as it does in the whole run.
+fn linux_only(root: &Path, test: &str) -> Result<bool, Box<dyn Error>> {
+    test_name(test)?;
+    let script = "cargo test -q --lib --tests --locked -- --list --include-ignored \"$1\" \
+        | grep -q ': test$' || { echo \"no test has $1 in its name\" >&2; exit 1; }
+        cargo test -q --lib --tests --locked -- --include-ignored --test-threads=1 \"$1\"";
+    in_linux(root, &["sh", "-c", script, "sh", test])
+}
+
+/// Runs `command` in a Linux container of the image in `xtask/linux`: with
+/// the right to make interfaces (`NET_ADMIN` and `/dev/net/tun`), no
+/// network, the checkout mounted read-only, and the build in a Docker
+/// volume of its own. `NETHERTUN_CONTAINER` tells the tests that change the
+/// machine that they run where they may. They run one at a time, since
+/// several change the default routes that others read.
+fn in_linux(root: &Path, command: &[&str]) -> Result<bool, Box<dyn Error>> {
     let built = Command::new("docker")
         .args(["build", "-q", "-t", LINUX_IMAGE])
         .arg(root.join("xtask").join("linux"))
@@ -351,9 +392,6 @@ fn linux(root: &Path) -> Result<bool, Box<dyn Error>> {
     if !built.success() {
         return Ok(false);
     }
-    let script = "cargo clippy --lib --tests --examples --locked -- --deny warnings \
-        && cargo test --lib --tests --locked -- --include-ignored --test-threads=1 \
-        && sh xtask/linux/examples.sh";
     let status = Command::new("docker")
         .args(["run", "--rm", "--init", "--network", "none"])
         .args(["--cap-add", "NET_ADMIN", "--device", "/dev/net/tun"])
@@ -370,9 +408,10 @@ fn linux(root: &Path) -> Result<bool, Box<dyn Error>> {
         .args(["-v", &format!("{}:/target", volume())])
         .args(BUILD)
         .args(["-e", "NETHERTUN_CONTAINER=1"])
-        .args(["-w", "/src", LINUX_IMAGE, "sh", "-c", script])
+        .args(["-w", "/src", LINUX_IMAGE])
+        .args(command)
         .status()?;
-    Ok(status.success() && ordinary(root)? && resolved(root)?)
+    Ok(status.success())
 }
 
 /// Runs the tests of an ordinary container, whose `/proc/sys` is

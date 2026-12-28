@@ -20,6 +20,7 @@ rules every change follows.
 cargo build
 cargo test
 cargo xtask targets   # once: the oldest supported Rust, and every target
+cargo xtask quick     # between two edits: formatting, lints and unit tests
 cargo xtask ci        # what every change must pass
 ```
 
@@ -30,32 +31,76 @@ cargo xtask ci        # what every change must pass
 
 ## What to run after a change
 
-| You changed | Run |
-|-------------|-----|
-| Anything | `cargo xtask ci` |
-| The Linux code, or an example | `cargo xtask linux` |
-| The Windows code | `cargo xtask mingw`, and [the tests on Windows](#windows) |
-| The macOS code | [The tests on macOS](#macos) |
-| The Android code | `cargo xtask android` |
-| The iOS code | `cargo xtask ios`, or `cargo xtask ios --build` without a device. Where the change is in how the tunnel follows the system's routes, `cargo xtask ios --network` too, with someone at the device |
-| What a system supports | `cargo xtask table` |
+Start with the narrowest test that can fail, and run the wide ones once,
+when the change is ready.
+
+| When | Run |
+|------|-----|
+| After an edit | `cargo xtask quick <area>`, in seconds |
+| When a piece works | `cargo xtask quick`, and [the one test](#one-test-on-a-real-interface) that shows it on a real interface |
+| Before you commit | `cargo xtask ci`, and the whole run of each system you changed, once |
+
+A change to the documents alone needs `cargo xtask ci --host`, which compiles
+their code. Don't repeat a run that passed for code that has not changed since.
+Where a whole run fails, reproduce the failure with the one test, and then repeat
+that run.
+
+### By area
+
+`quick` takes any part of a unit test's name, and a module's name is the most
+useful. The name of a system, such as `windows`, runs every unit test and
+lints for that system.
+
+| You changed | `quick` | Before you commit, besides `ci` |
+|-------------|---------|---------------------------------|
+| Interfaces: `config.rs`, `iface.rs`, `device.rs` | `config`, `iface`, `device` | `cargo xtask linux` |
+| Routes: `route.rs`, `prefer.rs`, `clamp.rs`, `reserve.rs`, `advert.rs` | `route`, `prefer`, `clamp`, `reserve`, `advert` | `cargo xtask linux`, and the macOS or Windows run where the change concerns how either orders routes |
+| Resolvers: `resolver.rs`, `order.rs` | `resolver`, `order` | `cargo xtask linux` |
+| The emulated TAP: `emulate.rs` | `emulate` | `cargo xtask linux` |
+| The handover, or undoing a run | `handover`, `undo` | `cargo xtask linux`, and [Windows](#windows) for the handover |
+| The Linux code, or an example | `linux` | `cargo xtask linux` |
+| The Windows code | `windows` | `cargo xtask mingw`, and [the tests on Windows](#windows) |
+| The macOS code | `macos` | [The tests on macOS](#macos) |
+| The Android code | `android` | `cargo xtask android` |
+| The iOS code | `ios` | `cargo xtask ios`, or `cargo xtask ios --build` without a device. Where the change is in how the tunnel follows the system's routes, `cargo xtask ios --network` too, with someone at the device |
+| What a system supports | | `cargo xtask table` first |
 
 Run what your machine can: `ci` everywhere, `linux` and `mingw` with
-Docker, and `android` with a device or an emulator. A pull request runs the
-rest on GitHub's runners, by `.github/workflows/pipeline.yml`. Two runs need a
-signed app and stay with you: `cargo xtask ios` on an iPhone, and `cargo xtask macos`
-in a Network Extension. GitHub builds both apps unsigned.
+Docker, and `android` with a device or an emulator. GitHub's runners do the
+rest:
+
+| Event | What runs |
+|-------|-----------|
+| A pull request | Every check that is the same everywhere, and the suite on one machine of each system |
+| A push to `main`, and once a week | The same on every architecture, and the build with MinGW-w64 |
+| A release | Nothing again where `main` passed for the same commit, and otherwise what `main` runs |
+
+Two runs need a signed app and stay with you: `cargo xtask ios` on an iPhone, and
+`cargo xtask macos` in a Network Extension. GitHub builds both apps unsigned.
 
 A change to any system is ready when the suite passes on every one.
+
+### One test on a real interface
+
+Each takes a part of the test's name:
+
+- **Linux:** `cargo xtask linux <test>`, in the first container alone. The
+  tests that need systemd-resolved or a read-only `/proc/sys` skip themselves
+  there.
+- **macOS and Windows:** the commands [below](#running-the-tests-on-each-platform),
+  with the name after `--`.
 
 ## Commands
 
 | Command | What it does | Needs |
 |---------|--------------|-------|
+| `cargo xtask quick` | Formatting, clippy and the unit tests on this system, with fewer rounds of the randomised ones | |
+| `cargo xtask quick <area>` | The same with the unit tests of that name alone, or with clippy for the system it names | The system's target |
 | `cargo xtask ci` | Formatting and the tests on this system, and clippy and the documentation for every target, and the oldest Rust where it has the target | The targets |
 | `cargo xtask ci --host` | The same for this system alone | The oldest Rust |
 | `cargo xtask targets` | Installs the oldest Rust and the targets | `rustup` |
 | `cargo xtask linux` | Clippy, every test and every example on Linux, in containers | Docker |
+| `cargo xtask linux <test>` | The tests of that name alone, in the first container | Docker |
 | `cargo xtask mingw` | Builds and links the Windows tests with MinGW-w64 | Docker |
 | `cargo xtask android` | The suite on an Android device or emulator | [The Android SDK](#android) |
 | `cargo xtask ios` | The suite on an iPhone or iPad | [Xcode and a device](#ios) |
@@ -297,7 +342,8 @@ The message beside a handed device, in `handover.rs`, and the addresses the
 iOS resolver library writes, in `ios/resolv.rs`, have tests that cut them at
 every length and change each byte that decides how they are read.
 
-Each randomised test runs 20,000 rounds. Before a release, run more:
+Each randomised test runs 20,000 rounds, and 1,000 in `cargo xtask quick`. Before
+a release, run more:
 
 ```sh
 NETHERTUN_FUZZ_ROUNDS=5000000 cargo test --lib --release
@@ -414,7 +460,7 @@ that the tunnel comes up:
 | `examples/` | Short programs for each major use, and in `examples/app/` a tunnel app to start from |
 | `skills/nethertun/SKILL.md` | The skill for the users' coding agents. Change it with the API it shows: the documentation tests compile its code |
 | `xtask/` | The commands above, and the containers' images |
-| `.github/workflows/` | `pipeline.yml` holds every check. `ci.yml` runs it for `main`, pull requests and once a week, and `release.yml` for a version tag before it publishes |
+| `.github/workflows/` | `pipeline.yml` holds every check. `ci.yml` runs it for `main`, pull requests and once a week. `release.yml` publishes a version tag, and runs it first where `main` has not passed for that commit |
 
 ### In `src/`
 
@@ -470,6 +516,7 @@ Several systems share these:
 | Path | What it holds |
 |------|---------------|
 | `src/main.rs` | The commands and the targets |
+| `src/quick.rs` | The check between two edits |
 | `src/table.rs` | The README's table |
 | `src/release.rs` | The rehearsal, the gate and the notes |
 | `src/android.rs`, `src/ios.rs`, `src/macos.rs`, `src/records.rs` | The runs in the VPN apps, and the check of the lines they print |
