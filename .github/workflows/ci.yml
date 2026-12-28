@@ -1,7 +1,7 @@
-# Runs the pipeline, every check of the crate, on every push to main and
-# every pull request, and once a week, so that a change of a runner's
-# system shows even in a quiet week. A release runs the same pipeline on
-# the tagged commit.
+# Runs the pipeline: on one machine of each system for a pull request, and
+# on every machine for a push to main, and once a week, so that a change of
+# a runner's system shows even in a quiet week. A release takes the result
+# of a run on main of the tagged commit, where one passed.
 name: ci
 
 on:
@@ -28,3 +28,5 @@ jobs:
     permissions:
       contents: read # to check out the repository
     uses: $/.github/workflows/pipeline.yml
+    with:
+      every-machine: ${{ github.event_name != 'pull_request' }}

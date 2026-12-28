@@ -1,5 +1,7 @@
-# Every check of the crate, called by `ci.yml` and by `release.yml`. The
-# jobs run in parallel:
+# Every check of the crate, called by `ci.yml` and by `release.yml`. With
+# `every-machine` the suite runs on each architecture of each system, and
+# the Windows build is linked with MinGW-w64 too. Without it, as for a pull
+# request, one machine stands for each system. The jobs run in parallel:
 #
 # - what is the same everywhere, once: `cargo xtask ci`, which lints and
 #   documents the crate for every system, and builds it with the oldest
@@ -23,6 +25,11 @@ name: pipeline
 
 on:
   workflow_call:
+    inputs:
+      every-machine:
+        description: Run on every architecture of each system, not on one.
+        type: boolean
+        required: true
 
 permissions:
   contents: read # to check out the repository
@@ -55,13 +62,11 @@ jobs:
   # The newest image of each system, named rather than `-latest`, so a move
   # to another release of a system is a change of its own here.
   linux:
-    name: ${{ matrix.name }}
+    name: Linux ${{ endsWith(matrix.runner, '-arm') && 'arm64' || 'x64' }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { name: Linux x64, runner: ubuntu-26.04 }
-          - { name: Linux arm64, runner: ubuntu-26.04-arm }
+        runner: ${{ fromJSON(inputs.every-machine && '["ubuntu-26.04", "ubuntu-26.04-arm"]' || '["ubuntu-26.04"]') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     steps:
@@ -77,6 +82,7 @@ jobs:
 
   mingw:
     name: Windows with MinGW
+    if: inputs.every-machine
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     steps:
@@ -87,13 +93,12 @@ jobs:
       - run: cargo xtask mingw
 
   macos:
-    name: ${{ matrix.name }}
+    # `release.yml` knows the job for arm64 by this name.
+    name: macOS ${{ endsWith(matrix.runner, '-intel') && 'x64' || 'arm64' }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { name: macOS arm64, runner: macos-26 }
-          - { name: macOS x64, runner: macos-26-intel }
+        runner: ${{ fromJSON(inputs.every-machine && '["macos-26", "macos-26-intel"]' || '["macos-26"]') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     steps:
@@ -109,18 +114,16 @@ jobs:
             -- --include-ignored --test-threads=1
 
   windows:
-    name: ${{ matrix.name }}
+    name: Windows ${{ endsWith(matrix.runner, '-arm') && 'arm64' || 'x64' }}
     strategy:
       fail-fast: false
-      # `drivers` is the folder of the architecture in both archives.
       matrix:
-        include:
-          - { name: Windows x64, runner: windows-2025, drivers: amd64 }
-          - { name: Windows arm64, runner: windows-11-arm, drivers: arm64 }
+        runner: ${{ fromJSON(inputs.every-machine && '["windows-2025", "windows-11-arm"]' || '["windows-2025"]') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     env:
-      DRIVERS: ${{ matrix.drivers }}
+      # The folder of the architecture in both archives.
+      DRIVERS: ${{ endsWith(matrix.runner, '-arm') && 'arm64' || 'amd64' }}
       # The releases CONTRIBUTING.md names, each checked against its hash.
       WINTUN_URL: https://www.wintun.net/builds/wintun-0.14.1.zip
       WINTUN_SHA256: 07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51

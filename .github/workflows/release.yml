@@ -1,7 +1,11 @@
 # Releases Nethertun when a version tag such as v0.1.0 is pushed: checks
-# the tag against the manifest and the changelog, runs the whole pipeline
-# on the tagged commit, publishes the crate, makes a GitHub release and
-# starts the rebuild of the site, nethertun.dev.
+# the tag against the manifest and the changelog, checks that the tagged
+# commit is tested, publishes the crate, makes a GitHub release and starts
+# the rebuild of the site, nethertun.dev.
+#
+# A commit is tested where `ci.yml` passed for it on main, which runs every
+# check. Where no such run passed, the whole pipeline runs here. So push
+# main first, and the tag once its run has passed.
 #
 # Every check has to pass, with one exception: GitHub gives up on a job it
 # finds no arm64 Mac for, and a release goes on without the jobs of
@@ -40,6 +44,11 @@ jobs:
     name: Gate
     runs-on: ubuntu-26.04
     timeout-minutes: 10
+    permissions:
+      contents: read # to check out the repository
+      actions: read # to find the run of `ci.yml` for the commit
+    outputs:
+      tested: ${{ steps.tested.outputs.run }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -48,13 +57,36 @@ jobs:
       - name: The tag is on main
         run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main
       - run: cargo xtask gate "$GITHUB_REF_NAME"
+      # A pull request's run checks less, and its branch can be a fork's
+      # `main`, so it never counts.
+      - name: A run on main that passed for this commit
+        id: tested
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&branch=main&status=success&per_page=100" \
+            | jq -r --arg sha "$GITHUB_SHA" --arg repository "$GITHUB_REPOSITORY" '
+              [.workflow_runs[]
+                | select(.head_sha == $sha and .head_branch == "main" and .conclusion == "success"
+                    and .head_repository.full_name == $repository
+                    and (.event | IN("push", "schedule", "workflow_dispatch")))]
+              | first | .html_url // empty')
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+          if [ -n "$run" ]; then
+            echo "This commit passed every check in $run." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No run on main passed for this commit: the pipeline runs here." >> "$GITHUB_STEP_SUMMARY"
+          fi
 
   pipeline:
     name: Pipeline
     needs: gate
+    if: needs.gate.outputs.tested == ''
     permissions:
       contents: read # to check out the repository
     uses: $/.github/workflows/pipeline.yml
+    with:
+      every-machine: true
 
   # A job that never started ends as cancelled, with no runner and no step,
   # which fails the pipeline as a failed test does: this tells them apart.
@@ -71,8 +103,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PIPELINE: ${{ needs.pipeline.result }}
+          TESTED: ${{ needs.gate.outputs.tested }}
         run: |
           if [ "$PIPELINE" = success ]; then exit 0; fi
+          if [ "$PIPELINE" = skipped ] && [ -n "$TESTED" ]; then
+            echo "Tested in $TESTED"
+            exit 0
+          fi
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest&per_page=100" > "$RUNNER_TEMP/jobs.json"
           verdict=$(jq -r '
             def no_mac: .conclusion == "cancelled"
